@@ -18,6 +18,7 @@ Presets (pick with --preset; any flag after it overrides):
     resid       final block, learned message W_send h, learned router
     ppm         penultimate block, frozen constant message, learned    (box 5)
                 router, recall at p + k_max, ceiling min(1, 9/N)
+                (--route code fixes delay = payload mod 9 to test the decoder alone)
     redundancy  intermediate block, attn, learned router, condition C
 
 Placement reasons: in the final block nothing can relay an early delivery, so
@@ -137,6 +138,11 @@ def run(args):
             override = oracle
         elif args.route == "fixed":
             override = torch.where(producer, torch.full_like(oracle, args.fixed_k), torch.zeros_like(oracle))
+        elif args.route == "code":
+            # fixed codebook: delay = payload mod (k_max + 1). Trains only the receiver, so it measures
+            # whether the decoder can reach the timing-only ceiling without the router having to learn.
+            code = (payload % (args.k_max + 1))[:, None].expand_as(oracle)
+            override = torch.where(producer, code, torch.zeros_like(oracle))
         model.train(train)
         with amp:
             logits, diags = model(x, blocked_keys=blocked, producer_mask=producer,
@@ -201,7 +207,7 @@ def parse(argv=None):
     p.add_argument("--preset", choices=sorted(PRESETS), required=True)
     p.add_argument("--block", choices=["final", "penultimate", "intermediate"])
     p.add_argument("--message", choices=["attn", "resid", "const"])
-    p.add_argument("--route", choices=["oracle", "fixed", "learned"])
+    p.add_argument("--route", choices=["oracle", "fixed", "learned", "code"])
     p.add_argument("--cond", choices=["A", "B", "C"])
     p.add_argument("--non-producer", choices=["sync", "drop"])
     p.add_argument("--b-frac", type=float, default=0.5, help="condition B: fraction of examples with the payload key masked")
