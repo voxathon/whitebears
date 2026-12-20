@@ -18,7 +18,8 @@ Presets (pick with --preset; any flag after it overrides):
     resid       final block, learned message W_send h, learned router
     ppm         penultimate block, frozen constant message, learned    (box 5)
                 router, recall at p + k_max, ceiling min(1, 9/N)
-                (--route code fixes delay = payload mod 9 to test the decoder alone)
+                (--route code fixes delay = payload mod 9 to test the decoder alone;
+                 --estimator enum --lambda-mi 1 --confidence-ramp 250 discovers a full code)
     redundancy  intermediate block, attn, learned router, condition C
 
 Placement reasons: in the final block nothing can relay an early delivery, so
@@ -109,6 +110,10 @@ def pearson(a, b):
     return (a @ b / den).item()
 
 
+def entropy(q):
+    return -(q * q.clamp_min(1e-12).log()).sum(-1)
+
+
 def run(args):
     torch.manual_seed(args.seed)
     gen = torch.Generator().manual_seed(args.seed)
@@ -152,28 +157,102 @@ def run(args):
         loss = F.cross_entropy(lr, payload)
         return loss, lr, diags[0]
 
+    K = args.k_max + 1
+    labels = torch.arange(args.payload_classes, device=device)
+    matched_ok = args.ppm and args.message == "const" and args.cond == "A"
+    prev_mapping = None
+
+    def mi_terms(router_logits, step):
+        """-(H(mean p) - beta(t) * mean H(p)): full reward for spreading over slots at once; the reward for
+        committing each payload to one slot is ramped in over --confidence-ramp steps after warmup."""
+        pr = F.softmax(router_logits.float(), dim=-1)
+        t0_ramp = args.warmup_code if args.route == "learned" else 0
+        if args.damage_mode == "reset" and args.damage_at and step >= args.damage_at:
+            t0_ramp = args.damage_at  # a reset router gets a fresh ramp
+        t = step - t0_ramp
+        beta = min(1.0, t / args.confidence_ramp) if args.confidence_ramp else 1.0
+        return -(entropy(pr.mean(0)) - beta * entropy(pr).mean())
+
+    def enum_loss(step):
+        """Exact expected loss over all K delays. Under condition A with a constant message the receiver's
+        output for a given delay and context does not depend on the payload, so one receiver pass per
+        (delay, context) scores every payload. No straight-through estimate is needed."""
+        P, C = args.payload_classes, args.enum_contexts
+        x, _, r, _, producer, blocked, override = make_batch(V, P + K * C, args.k_max, args.interval, True,
+                                                             args.cond, args.b_frac, device, gen)
+        x[:P, 1] = labels
+        x[P:, 1] = 0  # invisible to the receiver under condition A
+        override[P:, 1] = torch.arange(K, device=device).repeat(C)
+        model.train(True)
+        with amp:
+            logits, diags = model(x, blocked_keys=blocked, producer_mask=producer,
+                                  delay_override=override, non_producer=args.non_producer)
+        rl = diags[0]["logits"][:P, 1].float()  # override bypasses delivery but keeps the router's logits
+        log_p = rl.log_softmax(-1)
+        log_q = logits[P:, r[0]].float().log_softmax(-1)[:, :P].reshape(C, K, P).mean(0).T  # [payload, delay]
+        ce = -(log_p.exp() * log_q).sum() / P
+        return ce + args.lambda_mi * mi_terms(rl, step)
+
+    @torch.no_grad()
+    def matched_eval():
+        """All payloads against the same distractor contexts, with the real (hard) router. A deterministic
+        channel with S used slots gets at most S payloads right per context: asserted."""
+        P, C = args.payload_classes, args.matched_contexts
+        mg = torch.Generator().manual_seed(1701)
+        x, _, r, _, producer, blocked, _ = make_batch(V, C * P, args.k_max, args.interval, True, args.cond,
+                                                      args.b_frac, device, mg)
+        x = x[::P].repeat_interleave(P, dim=0)
+        x[:, 1] = labels.repeat(C)
+        model.train(False)
+        with amp:
+            logits, diags = model(x, blocked_keys=blocked, producer_mask=producer, non_producer=args.non_producer)
+        delays = diags[0]["delays"][:, 1].reshape(C, P)
+        assert (delays == delays[:1]).all(), "router output differs across contexts with an identical prefix"
+        correct = (logits[torch.arange(len(x)), r].argmax(-1) == x[:, 1]).reshape(C, P)
+        slots = delays[0].unique().numel()
+        assert (correct.sum(1) <= slots).all(), "matched-context accuracy exceeds the slot bound"
+        rl = diags[0]["logits"][:P, 1].float()
+        pr = F.softmax(rl, dim=-1)
+        top2 = rl.topk(2, dim=-1).values
+        hard = torch.bincount(delays[0], minlength=K).float() / P
+        return {
+            "acc": round(correct.float().mean().item(), 4),
+            "slots": slots,
+            "mapping": delays[0].tolist(),
+            "h_marg_hard": round(entropy(hard).item(), 4),
+            "h_marg_soft": round(entropy(pr.mean(0)).item(), 4),
+            "h_cond": round(entropy(pr).mean().item(), 4),
+            "logit_margin": round((top2[:, 0] - top2[:, 1]).mean().item(), 4),
+        }
+
     history = []
     t0 = time.time()
     for step in range(1, args.steps + 1):
-        batch = make_batch(V, args.batch, args.k_max, args.interval, args.ppm, args.cond, args.b_frac, device, gen)
+        if args.damage_at and step == args.damage_at:
+            with torch.no_grad():
+                if args.damage_mode == "bias":
+                    sched.router.bias[args.damage_slot] -= args.damage_size
+                    print(f"step {step}: knocked out slot {args.damage_slot} (router bias -{args.damage_size})")
+                else:  # reset: router forgets its code, receiver keeps reading all slots
+                    sched.router.weight.zero_()
+                    sched.router.bias.zero_()
+                    print(f"step {step}: reset the router to zero")
         warm = args.route == "learned" and step <= args.warmup_code
-        loss, _, diag = forward(batch, train=True, route="code" if warm else None)
-        total = loss
-        if warm and args.warmup_imitate:
-            # Teach the router the codebook too, so it leaves warmup already using all slots.
-            # If slots then disappear, the collapse comes from learning dynamics, not from a cold start.
-            code = batch[1] % (args.k_max + 1)
-            total = total + F.cross_entropy(diag["logits"][:, 1].float(), code)
-        if args.route == "learned" and not warm:
-            total = total + args.lambda_sync * diag["sync_cost"]
-            if args.lambda_mi:
-                # Mutual information between payload and chosen delay, from the router's soft
-                # probabilities at the producer: H(mean p) - mean H(p). Maximizing it spreads the
-                # code over all slots and keeps each choice confident, against slot collapse.
-                pr = F.softmax(diag["logits"][:, 1].float(), dim=-1)
-                h = lambda q: -(q * q.clamp_min(1e-9).log()).sum(-1)
-                mi = h(pr.mean(0)) - h(pr).mean()
-                total = total - args.lambda_mi * mi
+        if args.estimator == "enum" and not warm:
+            total = enum_loss(step)
+        else:
+            batch = make_batch(V, args.batch, args.k_max, args.interval, args.ppm, args.cond, args.b_frac,
+                               device, gen)
+            loss, _, diag = forward(batch, train=True, route="code" if warm else None)
+            total = loss
+            if warm and args.warmup_imitate:
+                # Teach the router the codebook too, so it leaves warmup already using all slots.
+                code = batch[1] % (args.k_max + 1)
+                total = total + F.cross_entropy(diag["logits"][:, 1].float(), code)
+            if args.route == "learned" and not warm:
+                total = total + args.lambda_sync * diag["sync_cost"]
+                if args.lambda_mi:
+                    total = total + args.lambda_mi * mi_terms(diag["logits"][:, 1], step)
         opt.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -196,7 +275,14 @@ def run(args):
                     "corr_delay_D": None if args.ppm else round(pearson(chosen, D), 4),
                     "sync_frac": round(ediag["sync_cost"].item(), 4),
                     "delay_hist": torch.bincount(chosen.clamp_min(0), minlength=args.k_max + 1).tolist(),
+                    "eval_route": "code" if in_warmup else args.route,
                 }
+                if matched_ok:
+                    m = matched_eval()  # always the learned router, also during warmup
+                    m["changed"] = (None if prev_mapping is None else
+                                    round(sum(a != b for a, b in zip(m["mapping"], prev_mapping)) / len(prev_mapping), 4))
+                    prev_mapping = m["mapping"]
+                    rec["matched"] = m
                 history.append(rec)
                 extra = f" ceiling={ceiling:.3f}" if ceiling is not None else ""
                 extra += " [warmup: code route]" if in_warmup else ""
@@ -206,6 +292,11 @@ def run(args):
                 print(f"step {step:6d} loss {rec['loss']:.4f} acc {rec['acc']:.3f}{extra} "
                       f"delay==D {rec['delay_eq_D']:.3f} corr {rec['corr_delay_D']} sync {rec['sync_frac']:.3f} "
                       f"hist {rec['delay_hist']} ({time.time() - t0:.0f}s)")
+                if "matched" in rec:
+                    m = rec["matched"]
+                    print(f"         matched acc {m['acc']:.4f} slots {m['slots']} changed {m['changed']} "
+                          f"H_marg {m['h_marg_hard']:.3f}/{m['h_marg_soft']:.3f} H_cond {m['h_cond']:.3f} "
+                          f"margin {m['logit_margin']:.2f} mapping {m['mapping']}")
 
     final = history[-1]
     if ceiling is not None and final["acc"] > ceiling:
@@ -253,6 +344,18 @@ def parse(argv=None):
                    help="learned route: train this many steps on the fixed codebook first, so the receiver can read every slot")
     p.add_argument("--warmup-imitate", action="store_true",
                    help="during --warmup-code, also train the router to output the codebook delays")
+    p.add_argument("--estimator", choices=["st", "enum"], default="st",
+                   help="learned router gradient: straight-through, or exact enumeration over all delays "
+                        "(ppm, condition A, const message only)")
+    p.add_argument("--enum-contexts", type=int, default=2, help="enum: distractor contexts per delay per step")
+    p.add_argument("--confidence-ramp", type=int, default=0,
+                   help="ramp the commit-to-one-slot part of the MI term in over this many steps (0 = constant)")
+    p.add_argument("--matched-contexts", type=int, default=32, help="contexts in the matched-context evaluation")
+    p.add_argument("--damage-at", type=int, default=0, help="knock out one slot at this step to test recovery")
+    p.add_argument("--damage-mode", choices=["bias", "reset"], default="bias",
+                   help="bias: push one slot's router bias down; reset: zero the router, keep the receiver")
+    p.add_argument("--damage-slot", type=int, default=0)
+    p.add_argument("--damage-size", type=float, default=10.0, help="amount subtracted from that slot's router bias")
     p.add_argument("--gumbel", action="store_true")
     p.add_argument("--tau", type=float, default=1.0)
     p.add_argument("--sync-bias", type=float, default=0.0)
@@ -268,6 +371,11 @@ def parse(argv=None):
     args.ppm = preset.get("ppm", False)
     if args.ppm and args.block == "final":
         p.error("ppm in the final block can only distinguish arrival-at-own-position (ceiling 2/N); use penultimate")
+    if args.estimator == "enum" and not (args.ppm and args.message == "const" and args.cond == "A"
+                                          and args.route == "learned"):
+        p.error("--estimator enum needs the ppm preset with const message, condition A and the learned route")
+    if not 0 <= args.damage_slot <= args.k_max:
+        p.error("--damage-slot must be within [0, k_max]")
     if not 0 <= args.fixed_k <= args.k_max:
         p.error("--fixed-k must be within [0, k_max]")
     return args
