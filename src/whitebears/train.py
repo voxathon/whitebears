@@ -191,7 +191,8 @@ def run(args):
         log_p = rl.log_softmax(-1)
         log_q = logits[P:, r[0]].float().log_softmax(-1)[:, :P].reshape(C, K, P).mean(0).T  # [payload, delay]
         ce = -(log_p.exp() * log_q).sum() / P
-        return ce + args.lambda_mi * mi_terms(rl, step)
+        sync = log_p.exp()[:, 0].mean()  # exact expected fraction of synchronous deliveries
+        return ce + args.lambda_mi * mi_terms(rl, step) + args.lambda_sync * sync
 
     @torch.no_grad()
     def matched_eval():
@@ -236,7 +237,10 @@ def run(args):
                 else:  # reset: router forgets its code, receiver keeps reading all slots
                     sched.router.weight.zero_()
                     sched.router.bias.zero_()
-                    print(f"step {step}: reset the router to zero")
+                    # also drop Adam's moments, or momentum from the old code survives the reset
+                    for prm in (sched.router.weight, sched.router.bias):
+                        opt.state.pop(prm, None)
+                    print(f"step {step}: reset the router to zero (optimizer state cleared)")
         warm = args.route == "learned" and step <= args.warmup_code
         if args.estimator == "enum" and not warm:
             total = enum_loss(step)
