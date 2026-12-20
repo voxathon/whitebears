@@ -27,7 +27,10 @@ Readouts, so the J-lens can be compared on equal footing (gepetto's control):
     ll20p same by log-probability (differs across positions with different softmax denominators)
     u20   cosine with centered g * W_U rows, X first of 20            (the J-lens with J = identity)
     j20   cosine with centered J-lens vectors, X first of 20 (--jlens; see jlens.py)
-    u20c, j20c  the same after subtracting each layer's corpus-mean residual (from the J-lens cache)
+    u20c, j20c  the same after subtracting a mean residual: by default the mean over the copied positions
+                of the baseline prompts (--center baseline); --center corpus uses the J-lens cache's WikiText
+                mean, which the first token's attention-sink activations can dominate (that collapsed the
+                readout to one constant winner in the first run)
 If j20/j20c light up in the middle layers where ll20 and u20/u20c stay dark, the Jacobian is adding
 something. The baseline column is exactly chance by construction: baseline prompts never name X, so
 for each sentence all 20 concepts see the same prompt and exactly one of them wins.
@@ -114,7 +117,14 @@ def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uve
     hs = out.hidden_states[1:]  # one per layer; the last is final-normed in HF Llama/Qwen2
     last = len(hs) - 1
     rec = {k: [] for k in ("ll_rank", "ll_logprob", "ll20_rank", "ll20p_rank", "u20_rank", "j20_rank", "j20_cos",
-                           "u20c_rank", "j20c_rank")}
+                           "u20c_rank", "j20c_rank", "u20_top", "j20_top", "u20c_top", "j20c_top")}
+
+    def score(name, xs, vecs):
+        s = cos(xs[:, None, :], vecs[None], dim=-1).max(0).values  # [C], best position per concept
+        rec[name + "_rank"].append(rank_of(s, jidx))
+        rec[name + "_top"].append(int(s.argmax()))
+        return s
+
     cos = torch.nn.functional.cosine_similarity
     for i, h in enumerate(hs):
         x = h[0, positions]
@@ -127,20 +137,42 @@ def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uve
         rec["ll20_rank"].append(rank_of(logits[:, concept_ids].max(0).values, jidx))
         rec["ll20p_rank"].append(rank_of(logp[:, concept_ids].max(0).values, jidx))
         xc = (captured["pre"][0, positions] if i == last else x).float()  # pre-norm residual for cosines
-        rec["u20_rank"].append(rank_of(cos(xc[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
+        score("u20", xc, uvec)
         if mu is not None:
-            xcc = xc - mu[i]
-            rec["u20c_rank"].append(rank_of(cos(xcc[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
+            score("u20c", xc - mu[i], uvec)
         if jvec is not None:
             normed_last = i == last and jmode != "paper"  # logit-mode vectors pair with the normed state
             xj = x.float() if normed_last else xc
-            best = cos(xj[:, None, :], jvec[i][None], dim=-1).max(0).values  # [C]
-            rec["j20_rank"].append(rank_of(best, jidx))
+            best = score("j20", xj, jvec[i])
             rec["j20_cos"].append(round(float(best[jidx]), 4))
             if mu is not None:
-                xjc = xj - (mu_normed if normed_last else mu[i])
-                rec["j20c_rank"].append(rank_of(cos(xjc[:, None, :], jvec[i][None], dim=-1).max(0).values, jidx))
+                score("j20c", xj - (mu_normed if normed_last else mu[i]), jvec[i])
     return rec
+
+
+@torch.no_grad()
+def baseline_means(model, norm, tok, sentences):
+    """Mean residual per layer over the copied positions of the baseline prompts (no concept named):
+    same template and sentences as every trial, so subtracting it isolates what naming X changes.
+    The final layer uses the pre-norm residual (to pair with vectors that include the norm gain);
+    mean_normed is the normalized final residual for logit-mode J-lens vectors."""
+    captured = {}
+    hook = norm.register_forward_hook(lambda m, inp, out: captured.__setitem__("pre", inp[0]))
+    sums, sum_normed, count = None, None, 0
+    try:
+        for s in sentences:
+            ids, pos = build(tok, "", s, "baseline")
+            out = model(torch.tensor([ids], device=model.device), output_hidden_states=True)
+            hs = out.hidden_states[1:]
+            layers = [h[0, pos].float() for h in hs[:-1]] + [captured["pre"][0, pos].float()]
+            batch = torch.stack([h.sum(0) for h in layers])
+            sums = batch if sums is None else sums + batch
+            sn = hs[-1][0, pos].float().sum(0)
+            sum_normed = sn if sum_normed is None else sum_normed + sn
+            count += len(pos)
+    finally:
+        hook.remove()
+    return sums / count, sum_normed / count
 
 
 def main(argv=None):
@@ -151,6 +183,9 @@ def main(argv=None):
     ap.add_argument("--out", default="runs")
     ap.add_argument("--n-concepts", type=int, default=len(CONCEPTS))
     ap.add_argument("--n-sentences", type=int, default=len(SENTENCES))
+    ap.add_argument("--center", choices=["baseline", "corpus"], default="baseline",
+                    help="mean subtracted for u20c/j20c: copied positions of the baseline prompts (default), or the "
+                         "J-lens cache's WikiText mean, which the attention-sink token's huge activations can dominate")
     ap.add_argument("--cpu", action="store_true")
     args = ap.parse_args(argv)
 
@@ -188,13 +223,16 @@ def main(argv=None):
         # as ranking over the full vocabulary would.
         jvec = jvec - jvec.mean(1, keepdim=True)
         jmode = cache.get("mode", "logit")
-        if "mean_residual" in cache:
-            mu = cache["mean_residual"].to(device).float()
-            mu_normed = cache["mean_normed_final"].to(device).float()
-        else:
-            print("note: this J-lens cache has no corpus-mean residual; regenerate it for the centered readouts")
+        if args.center == "corpus":
+            if "mean_residual" in cache:
+                mu = cache["mean_residual"].to(device).float()
+                mu_normed = cache["mean_normed_final"].to(device).float()
+            else:
+                print("note: this J-lens cache has no corpus-mean residual; regenerate it for --center corpus")
         if jmode != "paper":
             print("note: this J-lens cache differentiates through the final norm (mode=logit), not the paper's form")
+    if args.center == "baseline":
+        mu, mu_normed = baseline_means(model, norm, tok, sentences)
     print(f"model={args.model} device={device} layers={n_layers} concepts={len(concepts)}"
           f"{f' (skipped {skipped} multi-token)' if skipped else ''} sentences={len(sentences)} top-{args.topk}"
           f"{' j-lens=' + args.jlens if args.jlens else ''}")
@@ -231,12 +269,30 @@ def main(argv=None):
     if jvec is not None:
         rates["j20"] = table(f"J-LENS COSINE, {C}-way (chance {1 / C:.3f})", lambda r, L: r["j20_rank"][L] == 1)
     if mu is not None:
-        rates["u20c"] = table(f"UNEMBEDDING COSINE, {C}-way, residual minus corpus mean (chance {1 / C:.3f})",
+        rates["u20c"] = table(f"UNEMBEDDING COSINE, {C}-way, residual minus {args.center} mean (chance {1 / C:.3f})",
                               lambda r, L: r["u20c_rank"][L] == 1)
-        rates["j20c"] = table(f"J-LENS COSINE, {C}-way, residual minus corpus mean (chance {1 / C:.3f})",
+    if mu is not None and jvec is not None:
+        rates["j20c"] = table(f"J-LENS COSINE, {C}-way, residual minus {args.center} mean (chance {1 / C:.3f})",
                               lambda r, L: r["j20c_rank"][L] == 1)
 
     lo, hi = n_layers // 3, 2 * n_layers // 3
+    # Collapse check: if one concept wins nearly every trial at a layer, that readout reports the same
+    # answer whatever the prompt says, and its hit rate sits at exactly 1/C for every condition.
+    print(f"collapse check, middle third (layers {lo + 1}-{hi}): share of non-baseline trials won by the "
+          f"single most common concept (about {1 / C:.2f} if winners vary, 1.00 if collapsed)")
+    collapse = {}
+    for name in ("u20", "j20", "u20c", "j20c"):
+        key = name + "_top"
+        rows = [r for r in trials if r["cond"] != "baseline" and r[key]]
+        if not rows:
+            continue
+        shares = []
+        for L in range(lo, hi):
+            wins = torch.bincount(torch.tensor([r[key][L] for r in rows]), minlength=C)
+            shares.append(wins.max().item() / len(rows))
+        collapse[name] = round(sum(shares) / len(shares), 3)
+        print(f"{name:>7} {collapse[name]:.3f}")
+    print()
     print(f"middle third (layers {lo + 1}-{hi}), mean hit rate per readout:")
     print("readout " + "".join(f"{c:>10}" for c in TEMPLATES))
     for name, rt in rates.items():
@@ -251,7 +307,8 @@ def main(argv=None):
     name = f"bears_{args.model.split('/')[-1]}_top{args.topk}{'_jlens' if jl else ''}_{int(time.time())}.json"
     (out / name).write_text(json.dumps({
         "args": vars(args), "concepts": [c for c, _ in concepts],
-        "hit_rate": rates, "jlens_mode": jmode if args.jlens else None, "trials": trials,
+        "hit_rate": rates, "collapse_share": collapse, "center": args.center,
+        "jlens_mode": jmode if args.jlens else None, "trials": trials,
     }))
     print(f"\nwrote {out / name}")
 
