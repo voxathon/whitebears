@@ -21,6 +21,9 @@ which the tests check.
 Jacobian into the average: a reasonable probe of first-order influence on logits, but not the
 paper's definition. It is kept for comparison.
 
+The cache also stores each layer's corpus-mean residual, so readouts can subtract it: middle-layer
+residuals carry a few very large shared directions that otherwise dominate every cosine.
+
 --split-check estimates the vectors on two disjoint halves of the corpus and prints their cosine
 per layer, so unstable directions show up before anything is read into them.
 
@@ -60,10 +63,14 @@ def readout_weights(model, token_ids, mode):
     return W  # [n_tokens, d]
 
 
-def jlens_vectors(model, token_ids, id_batches, mode="paper", log_every=25):
-    """id_batches: iterable of LongTensor [1, T]. Returns v [n_layers, n_tokens, d_model] in fp32."""
+def jlens_vectors(model, token_ids, id_batches, mode="paper", log_every=25, return_means=False):
+    """id_batches: iterable of LongTensor [1, T]. Returns v [n_layers, n_tokens, d_model] in fp32.
+    With return_means, also returns the corpus-mean residual per layer, means [n_layers, d] (last row:
+    pre-norm final residual) and mean_normed [d] (normalized final residual), for centering readouts."""
     n_layers, d = model.config.num_hidden_layers, model.config.hidden_size
     acc = torch.zeros(n_layers, len(token_ids), d, dtype=torch.float32, device=model.device)
+    mean_acc = torch.zeros(n_layers, d, dtype=torch.float32, device=model.device)
+    mean_normed_acc = torch.zeros(d, dtype=torch.float32, device=model.device)
     W = readout_weights(model, token_ids, mode).to(model.device)
     captured = {}
     hook = model.model.norm.register_forward_hook(lambda m, inp, out: captured.__setitem__("pre", inp[0]))
@@ -77,6 +84,10 @@ def jlens_vectors(model, token_ids, id_batches, mode="paper", log_every=25):
             pre = captured["pre"]  # output of the last layer, before the final norm
             normed = out.hidden_states[n_layers]
             last = pre if mode == "paper" else normed
+            with torch.no_grad():
+                for L, h in enumerate(mids + [pre]):
+                    mean_acc[L] += h[0].float().mean(0)
+                mean_normed_acc += normed[0].float().mean(0)
             for h in mids + [last]:
                 h.retain_grad()
             for j in range(len(token_ids)):
@@ -91,7 +102,10 @@ def jlens_vectors(model, token_ids, id_batches, mode="paper", log_every=25):
                 print(f"  {i + 1} prompts ({time.time() - t0:.0f}s)", flush=True)
     finally:
         hook.remove()
-    return acc / max(count, 1)
+    n = max(count, 1)
+    if return_means:
+        return acc / n, mean_acc / n, mean_normed_acc / n
+    return acc / n
 
 
 def main(argv=None):
@@ -127,9 +141,10 @@ def main(argv=None):
 
     if args.split_check:
         half = len(batches) // 2
-        va = jlens_vectors(model, token_ids, batches[:half], args.mode)
-        vb = jlens_vectors(model, token_ids, batches[half:], args.mode)
-        v = (va * half + vb * (len(batches) - half)) / len(batches)
+        va, ma, na = jlens_vectors(model, token_ids, batches[:half], args.mode, return_means=True)
+        vb, mb, nb = jlens_vectors(model, token_ids, batches[half:], args.mode, return_means=True)
+        wa, wb = half / len(batches), (len(batches) - half) / len(batches)
+        v, means, mean_normed = va * wa + vb * wb, ma * wa + mb * wb, na * wa + nb * wb
         cos = torch.nn.functional.cosine_similarity(va, vb, dim=-1)  # [L, C]
         ca, cb = va - va.mean(1, keepdim=True), vb - vb.mean(1, keepdim=True)
         ccos = torch.nn.functional.cosine_similarity(ca, cb, dim=-1)
@@ -138,13 +153,14 @@ def main(argv=None):
         for L in range(cos.shape[0]):
             print(f"{L + 1:>5} {cos[L].mean():>9.3f} {ccos[L].mean():>14.3f} {ccos[L].min():>16.3f}")
     else:
-        v = jlens_vectors(model, token_ids, batches, args.mode)
+        v, means, mean_normed = jlens_vectors(model, token_ids, batches, args.mode, return_means=True)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"jlens_{args.model.split('/')[-1]}_{args.mode}_p{len(batches)}.pt"
     torch.save({"model": args.model, "mode": args.mode, "concepts": [c for c, _ in concepts],
-                "token_ids": token_ids, "vectors": v.cpu(), "prompts": len(batches), "seq_len": args.seq_len}, path)
+                "token_ids": token_ids, "vectors": v.cpu(), "mean_residual": means.cpu(),
+                "mean_normed_final": mean_normed.cpu(), "prompts": len(batches), "seq_len": args.seq_len}, path)
     print(f"wrote {path}  shape {tuple(v.shape)}")
 
 

@@ -112,3 +112,23 @@ def test_bear_cosines_read_the_prenorm_final_residual(tiny):
         assert rec["j20_rank"][-1] == rank(want)
         mismatches_vs_normed += rank(normed) != rank(want)
     assert mismatches_vs_normed > 0, "fixture too weak: normed and pre-norm readouts never disagree"
+
+
+def test_corpus_means_match_the_hidden_states(tiny):
+    xs = batches(4)
+    _, means, mean_normed = jlens_vectors(tiny, [3], xs, mode="paper", log_every=0, return_means=True)
+    pre = {}
+    h = tiny.model.norm.register_forward_hook(lambda m, i, o: pre.__setitem__("x", i[0]))
+    want = torch.zeros_like(means)
+    want_n = torch.zeros_like(mean_normed)
+    with torch.no_grad():
+        for x in xs:
+            out = tiny(x, output_hidden_states=True)
+            n = tiny.config.num_hidden_layers
+            for L in range(n - 1):
+                want[L] += out.hidden_states[L + 1][0].mean(0)
+            want[n - 1] += pre["x"][0].mean(0)
+            want_n += out.hidden_states[n][0].mean(0)
+    h.remove()
+    torch.testing.assert_close(means, want / len(xs), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(mean_normed, want_n / len(xs), atol=1e-5, rtol=1e-5)

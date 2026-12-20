@@ -27,7 +27,10 @@ Readouts, so the J-lens can be compared on equal footing (gepetto's control):
     ll20p same by log-probability (differs across positions with different softmax denominators)
     u20   cosine with centered g * W_U rows, X first of 20            (the J-lens with J = identity)
     j20   cosine with centered J-lens vectors, X first of 20 (--jlens; see jlens.py)
-If j20 lights up in the middle layers where ll20 and u20 stay dark, the Jacobian is adding something.
+    u20c, j20c  the same after subtracting each layer's corpus-mean residual (from the J-lens cache)
+If j20/j20c light up in the middle layers where ll20 and u20/u20c stay dark, the Jacobian is adding
+something. The baseline column is exactly chance by construction: baseline prompts never name X, so
+for each sentence all 20 concepts see the same prompt and exactly one of them wins.
 
 Every trial's per-layer target rank, log-prob, J-lens rank and cosine are saved, so trials can be
 compared pairwise instead of only through hit-rate thresholds.
@@ -89,13 +92,15 @@ def rank_of(scores, idx):
 
 
 @torch.no_grad()
-def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uvec, jvec=None, jmode="paper"):
+def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uvec, jvec=None, jmode="paper",
+               mu=None, mu_normed=None):
     """Per layer, best over copied positions:
       ll_rank / ll_logprob  logit lens over the whole vocabulary
       ll20_rank             logit lens, target's raw logit ranked among the concepts' logits
       ll20p_rank            same with log-probabilities (the softmax denominator varies by position)
       u20_rank              cosine with centered g * W_U rows (the J-lens with J = identity)
       j20_rank / j20_cos    cosine with centered J-lens vectors
+      u20c_rank, j20c_rank  the same two after subtracting the layer's corpus-mean residual (mu)
     The cosine readouts compare against vectors that already contain the norm gain, so at the
     final layer they read the PRE-norm residual (HF returns it normalized); reading the normed one
     would apply the gain twice. Logit lenses keep the normalized output.
@@ -108,7 +113,8 @@ def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uve
         hook.remove()
     hs = out.hidden_states[1:]  # one per layer; the last is final-normed in HF Llama/Qwen2
     last = len(hs) - 1
-    rec = {k: [] for k in ("ll_rank", "ll_logprob", "ll20_rank", "ll20p_rank", "u20_rank", "j20_rank", "j20_cos")}
+    rec = {k: [] for k in ("ll_rank", "ll_logprob", "ll20_rank", "ll20p_rank", "u20_rank", "j20_rank", "j20_cos",
+                           "u20c_rank", "j20c_rank")}
     cos = torch.nn.functional.cosine_similarity
     for i, h in enumerate(hs):
         x = h[0, positions]
@@ -122,11 +128,18 @@ def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uve
         rec["ll20p_rank"].append(rank_of(logp[:, concept_ids].max(0).values, jidx))
         xc = (captured["pre"][0, positions] if i == last else x).float()  # pre-norm residual for cosines
         rec["u20_rank"].append(rank_of(cos(xc[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
+        if mu is not None:
+            xcc = xc - mu[i]
+            rec["u20c_rank"].append(rank_of(cos(xcc[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
         if jvec is not None:
-            xj = x.float() if (i == last and jmode != "paper") else xc  # logit-mode vectors pair with the normed state
+            normed_last = i == last and jmode != "paper"  # logit-mode vectors pair with the normed state
+            xj = x.float() if normed_last else xc
             best = cos(xj[:, None, :], jvec[i][None], dim=-1).max(0).values  # [C]
             rec["j20_rank"].append(rank_of(best, jidx))
             rec["j20_cos"].append(round(float(best[jidx]), 4))
+            if mu is not None:
+                xjc = xj - (mu_normed if normed_last else mu[i])
+                rec["j20c_rank"].append(rank_of(cos(xjc[:, None, :], jvec[i][None], dim=-1).max(0).values, jidx))
     return rec
 
 
@@ -163,7 +176,7 @@ def main(argv=None):
     uvec = model.lm_head.weight[concept_ids].float() * norm.weight.float()
     uvec = uvec - uvec.mean(0, keepdim=True)
 
-    jvec, jmode = None, "paper"
+    jvec, jmode, mu, mu_normed = None, "paper", None, None
     if args.jlens:
         cache = torch.load(args.jlens)
         if cache["model"] != args.model:
@@ -175,6 +188,11 @@ def main(argv=None):
         # as ranking over the full vocabulary would.
         jvec = jvec - jvec.mean(1, keepdim=True)
         jmode = cache.get("mode", "logit")
+        if "mean_residual" in cache:
+            mu = cache["mean_residual"].to(device).float()
+            mu_normed = cache["mean_normed_final"].to(device).float()
+        else:
+            print("note: this J-lens cache has no corpus-mean residual; regenerate it for the centered readouts")
         if jmode != "paper":
             print("note: this J-lens cache differentiates through the final norm (mode=logit), not the paper's form")
     print(f"model={args.model} device={device} layers={n_layers} concepts={len(concepts)}"
@@ -187,7 +205,7 @@ def main(argv=None):
         for si, s in enumerate(sentences):
             for cond in TEMPLATES:
                 ids, pos = build(tok, x, s, cond)
-                rec = lens_trial(model, norm, head, ids, pos, target, concept_ids, ci, uvec, jvec, jmode)
+                rec = lens_trial(model, norm, head, ids, pos, target, concept_ids, ci, uvec, jvec, jmode, mu, mu_normed)
                 trials.append({"concept": x, "sentence": si, "cond": cond, **rec})
     print(f"{len(trials)} trials in {time.time() - t0:.0f}s\n")
 
@@ -212,6 +230,11 @@ def main(argv=None):
                          lambda r, L: r["u20_rank"][L] == 1)
     if jvec is not None:
         rates["j20"] = table(f"J-LENS COSINE, {C}-way (chance {1 / C:.3f})", lambda r, L: r["j20_rank"][L] == 1)
+    if mu is not None:
+        rates["u20c"] = table(f"UNEMBEDDING COSINE, {C}-way, residual minus corpus mean (chance {1 / C:.3f})",
+                              lambda r, L: r["u20c_rank"][L] == 1)
+        rates["j20c"] = table(f"J-LENS COSINE, {C}-way, residual minus corpus mean (chance {1 / C:.3f})",
+                              lambda r, L: r["j20c_rank"][L] == 1)
 
     lo, hi = n_layers // 3, 2 * n_layers // 3
     print(f"middle third (layers {lo + 1}-{hi}), mean hit rate per readout:")
