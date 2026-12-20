@@ -23,7 +23,8 @@ A logit lens only reads reliably near the top of a small model.
 
 Readouts, so the J-lens can be compared on equal footing (gepetto's control):
     ll    logit lens over the whole vocabulary, X in the top-k        (output accessibility)
-    ll20  logit lens, X's logit first among the 20 concepts          (same candidate set, no Jacobian)
+    ll20  logit lens, X's raw logit first among the 20 concepts      (same candidate set, no Jacobian)
+    ll20p same by log-probability (differs across positions with different softmax denominators)
     u20   cosine with centered g * W_U rows, X first of 20            (the J-lens with J = identity)
     j20   cosine with centered J-lens vectors, X first of 20 (--jlens; see jlens.py)
 If j20 lights up in the middle layers where ll20 and u20 stay dark, the Jacobian is adding something.
@@ -88,28 +89,42 @@ def rank_of(scores, idx):
 
 
 @torch.no_grad()
-def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uvec, jvec=None):
+def lens_trial(model, norm, head, ids, positions, target, concept_ids, jidx, uvec, jvec=None, jmode="paper"):
     """Per layer, best over copied positions:
       ll_rank / ll_logprob  logit lens over the whole vocabulary
-      ll20_rank             logit lens, target's logit ranked among the concepts' logits
+      ll20_rank             logit lens, target's raw logit ranked among the concepts' logits
+      ll20p_rank            same with log-probabilities (the softmax denominator varies by position)
       u20_rank              cosine with centered g * W_U rows (the J-lens with J = identity)
       j20_rank / j20_cos    cosine with centered J-lens vectors
+    The cosine readouts compare against vectors that already contain the norm gain, so at the
+    final layer they read the PRE-norm residual (HF returns it normalized); reading the normed one
+    would apply the gain twice. Logit lenses keep the normalized output.
     """
-    out = model(torch.tensor([ids], device=model.device), output_hidden_states=True)
-    hs = out.hidden_states[1:]  # one per layer; the last is already final-normed in HF Llama/Qwen2
-    rec = {"ll_rank": [], "ll_logprob": [], "ll20_rank": [], "u20_rank": [], "j20_rank": [], "j20_cos": []}
+    captured = {}
+    hook = norm.register_forward_hook(lambda m, inp, out: captured.__setitem__("pre", inp[0]))
+    try:
+        out = model(torch.tensor([ids], device=model.device), output_hidden_states=True)
+    finally:
+        hook.remove()
+    hs = out.hidden_states[1:]  # one per layer; the last is final-normed in HF Llama/Qwen2
+    last = len(hs) - 1
+    rec = {k: [] for k in ("ll_rank", "ll_logprob", "ll20_rank", "ll20p_rank", "u20_rank", "j20_rank", "j20_cos")}
     cos = torch.nn.functional.cosine_similarity
     for i, h in enumerate(hs):
         x = h[0, positions]
-        xl = norm(x) if i < len(hs) - 1 else x
-        logp = head(xl).float().log_softmax(-1)  # [P, V]
+        xl = norm(x) if i < last else x
+        logits = head(xl).float()  # [P, V]
+        logp = logits.log_softmax(-1)
         tl = logp[:, target]
         rec["ll_rank"].append(int(((logp > tl[:, None]).sum(-1) + 1).min()))
         rec["ll_logprob"].append(round(float(tl.max()), 4))
-        rec["ll20_rank"].append(rank_of(logp[:, concept_ids].max(0).values, jidx))
-        rec["u20_rank"].append(rank_of(cos(x.float()[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
+        rec["ll20_rank"].append(rank_of(logits[:, concept_ids].max(0).values, jidx))
+        rec["ll20p_rank"].append(rank_of(logp[:, concept_ids].max(0).values, jidx))
+        xc = (captured["pre"][0, positions] if i == last else x).float()  # pre-norm residual for cosines
+        rec["u20_rank"].append(rank_of(cos(xc[:, None, :], uvec[None], dim=-1).max(0).values, jidx))
         if jvec is not None:
-            best = cos(x.float()[:, None, :], jvec[i][None], dim=-1).max(0).values  # [C]
+            xj = x.float() if (i == last and jmode != "paper") else xc  # logit-mode vectors pair with the normed state
+            best = cos(xj[:, None, :], jvec[i][None], dim=-1).max(0).values  # [C]
             rec["j20_rank"].append(rank_of(best, jidx))
             rec["j20_cos"].append(round(float(best[jidx]), 4))
     return rec
@@ -148,7 +163,7 @@ def main(argv=None):
     uvec = model.lm_head.weight[concept_ids].float() * norm.weight.float()
     uvec = uvec - uvec.mean(0, keepdim=True)
 
-    jvec = None
+    jvec, jmode = None, "paper"
     if args.jlens:
         cache = torch.load(args.jlens)
         if cache["model"] != args.model:
@@ -159,7 +174,8 @@ def main(argv=None):
         # across-concept mean so the readout compares what distinguishes one concept from another,
         # as ranking over the full vocabulary would.
         jvec = jvec - jvec.mean(1, keepdim=True)
-        if cache.get("mode", "logit") != "paper":
+        jmode = cache.get("mode", "logit")
+        if jmode != "paper":
             print("note: this J-lens cache differentiates through the final norm (mode=logit), not the paper's form")
     print(f"model={args.model} device={device} layers={n_layers} concepts={len(concepts)}"
           f"{f' (skipped {skipped} multi-token)' if skipped else ''} sentences={len(sentences)} top-{args.topk}"
@@ -171,7 +187,7 @@ def main(argv=None):
         for si, s in enumerate(sentences):
             for cond in TEMPLATES:
                 ids, pos = build(tok, x, s, cond)
-                rec = lens_trial(model, norm, head, ids, pos, target, concept_ids, ci, uvec, jvec)
+                rec = lens_trial(model, norm, head, ids, pos, target, concept_ids, ci, uvec, jvec, jmode)
                 trials.append({"concept": x, "sentence": si, "cond": cond, **rec})
     print(f"{len(trials)} trials in {time.time() - t0:.0f}s\n")
 
@@ -190,6 +206,8 @@ def main(argv=None):
                          lambda r, L: r["ll_rank"][L] <= args.topk)}
     rates["ll20"] = table(f"LOGIT LENS, {C}-way: X's logit highest among the {C} concepts (chance {1 / C:.3f})",
                           lambda r, L: r["ll20_rank"][L] == 1)
+    rates["ll20p"] = table(f"LOGIT LENS, {C}-way by log-probability (chance {1 / C:.3f})",
+                           lambda r, L: r["ll20p_rank"][L] == 1)
     rates["u20"] = table(f"UNEMBEDDING COSINE, {C}-way (J-lens with J = identity; chance {1 / C:.3f})",
                          lambda r, L: r["u20_rank"][L] == 1)
     if jvec is not None:

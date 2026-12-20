@@ -81,3 +81,34 @@ def test_vector_matches_a_finite_difference(tiny):
     fd = sum((S(delta, t) - base) for t in range(T)) / T
     h_norm.remove()
     assert float(fd) == pytest.approx(float(v @ delta), rel=5e-2, abs=1e-6)
+
+
+def test_bear_cosines_read_the_prenorm_final_residual(tiny):
+    """u20 at the final layer must rank concepts by cosine with the PRE-norm residual against
+    g * W_U rows; reading HF's normalized output would apply the norm gain twice."""
+    from whitebears.bears import lens_trial
+
+    concept_ids = [3, 17, 42, 55, 60]
+    w = tiny.lm_head.weight[concept_ids].float() * tiny.model.norm.weight.float()
+    uvec = w - w.mean(0, keepdim=True)
+    jvec = torch.stack([uvec] * tiny.config.num_hidden_layers)  # final layer: J-lens vector = readout row
+    g = torch.Generator().manual_seed(7)
+    mismatches_vs_normed = 0
+    for trial in range(20):
+        ids = torch.randint(0, 97, (12,), generator=g).tolist()
+        positions = list(range(4, 11))
+        rec = lens_trial(tiny, tiny.model.norm, tiny.lm_head, ids, positions, concept_ids[0], concept_ids, 0,
+                         uvec, jvec, "paper")
+        pre = {}
+        h = tiny.model.norm.register_forward_hook(lambda m, i, o: pre.__setitem__("x", i[0]))
+        with torch.no_grad():
+            out = tiny(torch.tensor([ids]), output_hidden_states=True)
+        h.remove()
+        c = torch.nn.functional.cosine_similarity
+        want = c(pre["x"][0, positions].float()[:, None], uvec[None], dim=-1).max(0).values
+        normed = c(out.hidden_states[-1][0, positions].float()[:, None], uvec[None], dim=-1).max(0).values
+        rank = lambda s: int((s > s[0]).sum()) + 1
+        assert rec["u20_rank"][-1] == rank(want)
+        assert rec["j20_rank"][-1] == rank(want)
+        mismatches_vs_normed += rank(normed) != rank(want)
+    assert mismatches_vs_normed > 0, "fixture too weak: normed and pre-norm readouts never disagree"
