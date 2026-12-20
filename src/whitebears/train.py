@@ -131,14 +131,15 @@ def run(args):
     if ceiling is not None:
         print(f"timing-only ceiling min(1, {args.k_max + 1}/{args.payload_classes}) = {ceiling:.4f}")
 
-    def forward(batch, train):
+    def forward(batch, train, route=None):
+        route = route or args.route
         x, payload, r, D, producer, blocked, oracle = batch
         override = None
-        if args.route == "oracle":
+        if route == "oracle":
             override = oracle
-        elif args.route == "fixed":
+        elif route == "fixed":
             override = torch.where(producer, torch.full_like(oracle, args.fixed_k), torch.zeros_like(oracle))
-        elif args.route == "code":
+        elif route == "code":
             # fixed codebook: delay = payload mod (k_max + 1). Trains only the receiver, so it measures
             # whether the decoder can reach the timing-only ceiling without the router having to learn.
             code = (payload % (args.k_max + 1))[:, None].expand_as(oracle)
@@ -155,8 +156,19 @@ def run(args):
     t0 = time.time()
     for step in range(1, args.steps + 1):
         batch = make_batch(V, args.batch, args.k_max, args.interval, args.ppm, args.cond, args.b_frac, device, gen)
-        loss, _, diag = forward(batch, train=True)
-        total = loss + args.lambda_sync * diag["sync_cost"] if args.route == "learned" else loss
+        warm = args.route == "learned" and step <= args.warmup_code
+        loss, _, diag = forward(batch, train=True, route="code" if warm else None)
+        total = loss
+        if args.route == "learned" and not warm:
+            total = total + args.lambda_sync * diag["sync_cost"]
+            if args.lambda_mi:
+                # Mutual information between payload and chosen delay, from the router's soft
+                # probabilities at the producer: H(mean p) - mean H(p). Maximizing it spreads the
+                # code over all slots and keeps each choice confident, against slot collapse.
+                pr = F.softmax(diag["logits"][:, 1].float(), dim=-1)
+                h = lambda q: -(q * q.clamp_min(1e-9).log()).sum(-1)
+                mi = h(pr.mean(0)) - h(pr).mean()
+                total = total - args.lambda_mi * mi
         opt.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -166,7 +178,8 @@ def run(args):
             with torch.no_grad():
                 eb = make_batch(V, args.eval_batch, args.k_max, args.interval, args.ppm, args.cond, args.b_frac,
                                 device, gen)
-                eloss, elog, ediag = forward(eb, train=False)
+                in_warmup = args.route == "learned" and step <= args.warmup_code
+                eloss, elog, ediag = forward(eb, train=False, route="code" if in_warmup else None)
                 x, payload, r, D, producer, *_ = eb
                 acc = (elog.argmax(-1) == payload).float().mean().item()
                 chosen = ediag["delays"][:, 1]
@@ -181,6 +194,10 @@ def run(args):
                 }
                 history.append(rec)
                 extra = f" ceiling={ceiling:.3f}" if ceiling is not None else ""
+                extra += " [warmup: code route]" if in_warmup else ""
+                used = sum(1 for c in rec["delay_hist"] if c > 0)
+                if ceiling is not None:
+                    extra += f" slots_used={used} slot_ceiling={min(1.0, used / args.payload_classes):.3f}"
                 print(f"step {step:6d} loss {rec['loss']:.4f} acc {rec['acc']:.3f}{extra} "
                       f"delay==D {rec['delay_eq_D']:.3f} corr {rec['corr_delay_D']} sync {rec['sync_frac']:.3f} "
                       f"hist {rec['delay_hist']} ({time.time() - t0:.0f}s)")
@@ -225,6 +242,10 @@ def parse(argv=None):
     p.add_argument("--eval-every", type=int, default=250)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--lambda-sync", type=float, default=0.0, help="weight on the fraction of synchronous deliveries")
+    p.add_argument("--lambda-mi", type=float, default=0.0,
+                   help="learned route: weight on payload-delay mutual information (counters slot collapse)")
+    p.add_argument("--warmup-code", type=int, default=0,
+                   help="learned route: train this many steps on the fixed codebook first, so the receiver can read every slot")
     p.add_argument("--gumbel", action="store_true")
     p.add_argument("--tau", type=float, default=1.0)
     p.add_argument("--sync-bias", type=float, default=0.0)
