@@ -271,3 +271,11 @@ def test_intermediate_block_scheduler_is_relayed():
     p, k, T = 2, 1, 14
     infl = _payload_influence(m, p, k, T)
     assert (infl[p + k + 1 :] > ATOL).any()
+
+
+def test_cost_reductions_survive_fp16_overflow():
+    s = DelayScheduler(4).half().eval()
+    x = torch.ones(64, 1024, 4, dtype=torch.float16)  # 65,536 producers > fp16 max
+    _, diag = s(x, x)
+    assert diag["sync_cost"].item() == pytest.approx(1.0)
+    assert diag["sync_prob"].item() == pytest.approx(1 / 9, rel=1e-3)

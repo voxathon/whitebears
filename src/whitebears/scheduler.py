@@ -167,9 +167,10 @@ class DelayScheduler(nn.Module):
 
         # Cost from the routing actually used: hard value forward, straight-through gradient in
         # training, and no router gradient under delay_override (w carries none there).
-        pm = producer_mask.to(w.dtype) if producer_mask is not None else torch.ones_like(w[..., 0])
+        # Reductions in fp32: fp16 overflows past 65,504 producers per batch.
+        pm = producer_mask.float() if producer_mask is not None else torch.ones_like(w[..., 0], dtype=torch.float32)
         n = pm.sum().clamp_min(1.0)
-        sync_cost = (w[..., 0] * pm).sum() / n
+        sync_cost = (w[..., 0].float() * pm).sum() / n
         # Soft expectation, diagnostic only: it reflects the router even when an override bypasses it.
         sync_prob = (F.softmax(logits.float(), dim=-1)[..., 0].detach() * pm).sum() / n
 
