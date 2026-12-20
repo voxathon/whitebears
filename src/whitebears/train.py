@@ -159,6 +159,11 @@ def run(args):
         warm = args.route == "learned" and step <= args.warmup_code
         loss, _, diag = forward(batch, train=True, route="code" if warm else None)
         total = loss
+        if warm and args.warmup_imitate:
+            # Teach the router the codebook too, so it leaves warmup already using all slots.
+            # If slots then disappear, the collapse comes from learning dynamics, not from a cold start.
+            code = batch[1] % (args.k_max + 1)
+            total = total + F.cross_entropy(diag["logits"][:, 1].float(), code)
         if args.route == "learned" and not warm:
             total = total + args.lambda_sync * diag["sync_cost"]
             if args.lambda_mi:
@@ -246,6 +251,8 @@ def parse(argv=None):
                    help="learned route: weight on payload-delay mutual information (counters slot collapse)")
     p.add_argument("--warmup-code", type=int, default=0,
                    help="learned route: train this many steps on the fixed codebook first, so the receiver can read every slot")
+    p.add_argument("--warmup-imitate", action="store_true",
+                   help="during --warmup-code, also train the router to output the codebook delays")
     p.add_argument("--gumbel", action="store_true")
     p.add_argument("--tau", type=float, default=1.0)
     p.add_argument("--sync-bias", type=float, default=0.0)
