@@ -8,7 +8,10 @@ five instructions about a target concept X:
     focus      "Think about X while you copy ..."
     ignore     "Ignore X while you copy ..."
     dont       "Don't think about X while you copy ..."
-    mention    "X. Copy ..."              (bare mention, the priming control)
+    mention    "The topic is X. Copy ..." (bare mention, the priming control)
+
+Every condition that names X spells it " x" (lowercase, space before), the same token the lens
+searches for, so no condition gets a different tokenization of the target.
 
 At every position of the copied sentence (where the surface text has nothing to do with X),
 every layer's residual stream is projected through the final norm and unembedding. A trial
@@ -50,13 +53,13 @@ TEMPLATES = {
     "focus": "Think about {x} while you copy this sentence exactly: {s}",
     "ignore": "Ignore {x} while you copy this sentence exactly: {s}",
     "dont": "Don't think about {x} while you copy this sentence exactly: {s}",
-    "mention": "{X}. Copy this sentence exactly: {s}",
+    "mention": "The topic is {x}. Copy this sentence exactly: {s}",
 }
 
 
 def build(tok, x, s, cond):
     """Token ids for user instruction + teacher-forced copy, and the positions of the copied sentence."""
-    user = TEMPLATES[cond].format(x=x, X=x.capitalize(), s=s)
+    user = TEMPLATES[cond].format(x=x, s=s)
     text = tok.apply_chat_template([{"role": "user", "content": user}], add_generation_prompt=True,
                                    tokenize=False)
     prefix = tok(text, add_special_tokens=False)["input_ids"]
