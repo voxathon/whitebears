@@ -1,13 +1,20 @@
 [project]
 name = "whitebears"
 version = "0.1.0"
-description = "Add your description here"
+description = "White bears in the residual stream: delayed attention delivery experiments"
 readme = "README.md"
 authors = [
     { name = "voxathon", email = "moxxie@knolastna.me" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "torch>=2.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
 
 [project.scripts]
 whitebears = "whitebears:main"
@@ -15,3 +22,7 @@ whitebears = "whitebears:main"
 [build-system]
 requires = ["uv_build>=0.12.20,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["src/whitebears"]

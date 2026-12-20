@@ -10,8 +10,8 @@ import itertools
 import pytest
 import torch
 
-from scheduler import DelayScheduler
-from toy import ToyLM
+from whitebears.scheduler import DelayScheduler
+from whitebears.toy import ToyLM
 
 torch.manual_seed(0)
 ATOL = 1e-5
@@ -192,3 +192,82 @@ def test_oracle_delivery_is_the_only_path_under_condition_a():
     lb, _ = m(b, **kw)
     torch.testing.assert_close(la[:, p + 1 : p + k], lb[:, p + 1 : p + k], atol=ATOL, rtol=0)
     assert not torch.allclose(la[:, p + k], lb[:, p + k], atol=ATOL)
+
+
+# ------------------------------------------------- regressions from review
+
+
+def test_override_blocks_router_gradient_through_sync_cost():
+    s = DelayScheduler(16, k_max=3).train()
+    randomize_router(s)
+    attn = torch.randn(2, 9, 16, requires_grad=True)
+    out, diag = s(attn, torch.randn(2, 9, 16), delay_override=torch.ones(2, 9, dtype=torch.long))
+    assert diag["sync_cost"].item() == 0.0  # every message forced to k = 1
+    (out.sum() + diag["sync_cost"]).backward()
+    assert s.router.weight.grad is None or s.router.weight.grad.abs().sum() == 0
+    assert s.router.bias.grad is None or s.router.bias.grad.abs().sum() == 0
+
+
+def test_sync_cost_matches_actual_routing():
+    s = DelayScheduler(16, k_max=4).eval()
+    randomize_router(s)
+    pm = torch.rand(3, 11) < 0.6
+    _, diag = s(torch.randn(3, 11, 16), torch.randn(3, 11, 16), producer_mask=pm)
+    actual = (diag["delays"][pm] == 0).float().mean()
+    assert diag["sync_cost"].item() == pytest.approx(actual.item())
+
+
+def test_train_and_eval_route_identically_on_near_ties():
+    s = DelayScheduler(4, k_max=1)
+    with torch.no_grad():
+        s.router.bias.copy_(torch.tensor([0.0, 1e-8]))
+    resid = torch.zeros(1, 3, 4)
+    s.train()
+    _, dtr = s(torch.randn(1, 3, 4), resid)
+    s.eval()
+    _, dev = s(torch.randn(1, 3, 4), resid)
+    assert torch.equal(dtr["delays"], dev["delays"])
+
+
+@pytest.mark.parametrize("dtype,atol", [(torch.bfloat16, 2e-2), (torch.float16, 2e-2)])
+def test_low_precision_parallel_matches_incremental(dtype, atol):
+    m = make_model().to(dtype)
+    idx = torch.randint(0, 50, (2, 16))
+    pm = torch.rand(2, 16) < 0.5
+    par, _ = m(idx, producer_mask=pm)
+    inc = m.generate_logits_incremental(idx, producer_mask=pm)
+    assert inc.dtype == dtype
+    torch.testing.assert_close(par.float(), inc.float(), atol=atol, rtol=0)
+
+
+def _payload_influence(model, p, k, T):
+    a = torch.randint(0, 50, (1, T))
+    b = a.clone()
+    b[0, p] = (a[0, p] + 1) % 50
+    blocked = torch.zeros(1, T, dtype=torch.bool)
+    blocked[0, p] = True
+    pm = torch.zeros(1, T, dtype=torch.bool)
+    pm[0, p] = True
+    ov = torch.zeros(1, T, dtype=torch.long)
+    ov[0, p] = k
+    kw = dict(blocked_keys=blocked, producer_mask=pm, delay_override=ov, non_producer="drop")
+    la, _ = model(a, **kw)
+    lb, _ = model(b, **kw)
+    return (la - lb).abs().amax(-1)[0]  # per-position influence
+
+
+def test_final_block_scheduler_cannot_be_relayed():
+    """Scheduler in the last block: the payload reaches exactly p+k and nowhere after it."""
+    m = ToyLM(vocab=50, d=32, n_layers=3, n_heads=4, max_len=32, async_layers=(2,), sched_kwargs={"k_max": 6}).eval()
+    p, k, T = 2, 3, 14
+    infl = _payload_influence(m, p, k, T)
+    assert infl[p + k] > ATOL
+    assert (infl[p + 1 : p + k] <= ATOL).all() and (infl[p + k + 1 :] <= ATOL).all()
+
+
+def test_intermediate_block_scheduler_is_relayed():
+    """Scheduler mid-stack: an early delivery spreads to later positions through ordinary attention."""
+    m = ToyLM(vocab=50, d=32, n_layers=3, n_heads=4, max_len=32, async_layers=(1,), sched_kwargs={"k_max": 6}).eval()
+    p, k, T = 2, 1, 14
+    infl = _payload_influence(m, p, k, T)
+    assert (infl[p + k + 1 :] > ATOL).any()

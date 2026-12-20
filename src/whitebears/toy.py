@@ -9,6 +9,14 @@ The router reads the pre-attention residual.
 query in every layer (a position can still attend to itself). That is
 condition A: ordinary attention cannot retrieve the payload.
 
+Placement matters under condition A. At k = 0 the payload stays at its own
+masked position; any k > 0 lands it at an unmasked position, where attention in
+LATER blocks can relay it onward. So a scheduler in an intermediate block lets
+a fixed k = 1 solve every recall distance. For the strict timer experiment put
+the scheduler in the final block (async_layers=(n_layers - 1,)), where nothing
+can relay an early delivery; use an intermediate block to study whether the
+model prefers early delivery plus retrieval.
+
 Both a parallel forward and a KV-cached incremental step are provided so the
 whole model, not just the scheduler, can be checked for agreement.
 """
@@ -18,7 +26,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from scheduler import DelayScheduler
+from .scheduler import DelayScheduler
 
 
 class Attention(nn.Module):
@@ -112,7 +120,8 @@ class ToyLM(nn.Module):
         """Feeds idx one token at a time with KV cache + scheduler ring buffers; returns logits [B, T, V]."""
         B, T = idx.shape
         caches = [{"k": [], "v": [], "blk": []} for _ in self.blocks]
-        states = [b.sched.init_state(B, idx.device) if b.sched is not None else None for b in self.blocks]
+        dtype = self.tok.weight.dtype  # ring buffer must match the residual stream, or bf16/fp16 decode promotes to fp32
+        states = [b.sched.init_state(B, idx.device, dtype) if b.sched is not None else None for b in self.blocks]
         out = []
         for t in range(T):
             h = self.tok(idx[:, t]) + self.pos.weight[t]

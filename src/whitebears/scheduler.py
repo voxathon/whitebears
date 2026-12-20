@@ -110,14 +110,15 @@ class DelayScheduler(nn.Module):
             w = F.one_hot(idx, K).to(resid.dtype)
         else:
             if self.training:
-                z = logits
+                z = logits.float()  # noise and softmax in fp32 so low-precision models route the same way
                 if self.gumbel:
                     u = torch.rand_like(z).clamp_(1e-9, 1 - 1e-9)
                     z = z - torch.log(-torch.log(u))
+                # decide on z itself, as eval decides on logits: softmax can round distinct logits into a tie
+                idx = z.argmax(-1)
                 soft = F.softmax(z / self.tau, dim=-1)
-                idx = soft.argmax(-1)
                 hard = F.one_hot(idx, K).to(soft.dtype)
-                w = hard - soft.detach() + soft  # straight-through
+                w = (hard - soft.detach() + soft).to(resid.dtype)  # straight-through
             else:
                 idx = logits.argmax(-1)
                 w = F.one_hot(idx, K).to(resid.dtype)
@@ -164,21 +165,22 @@ class DelayScheduler(nn.Module):
                 out = out + F.pad(contrib[:, : T - k], (0, 0, k, 0))
                 arrivals = arrivals + F.pad(w[:, : T - k, k].detach(), (k, 0))
 
-        probs = F.softmax(logits, dim=-1)
-        if producer_mask is not None:
-            pm = producer_mask.to(probs.dtype)
-            n = pm.sum().clamp_min(1.0)
-            sync_cost = (probs[..., 0] * pm).sum() / n  # differentiable: expected synchronous ops per producer
-        else:
-            sync_cost = probs[..., 0].mean()
+        # Cost from the routing actually used: hard value forward, straight-through gradient in
+        # training, and no router gradient under delay_override (w carries none there).
+        pm = producer_mask.to(w.dtype) if producer_mask is not None else torch.ones_like(w[..., 0])
+        n = pm.sum().clamp_min(1.0)
+        sync_cost = (w[..., 0] * pm).sum() / n
+        # Soft expectation, diagnostic only: it reflects the router even when an override bypasses it.
+        sync_prob = (F.softmax(logits.float(), dim=-1)[..., 0].detach() * pm).sum() / n
 
         sent = (idx >= 0) & (idx + torch.arange(T, device=idx.device) < T)
         diag = {
             "delays": idx,  # [B, T], -1 where nothing was sent
             "logits": logits,
             "arrivals": arrivals,  # [B, T] deliveries landing at each position
-            "sync_cost": sync_cost,
-            "dropped": ((idx >= 0) & ~sent).sum().item(),  # deliveries past the sequence end
+            "sync_cost": sync_cost,  # fraction of producers delivering at k = 0
+            "sync_prob": sync_prob,
+            "dropped": ((idx >= 0) & ~sent).sum(),  # tensor; .item() only when logging (avoids a CUDA sync)
         }
         return out, diag
 
