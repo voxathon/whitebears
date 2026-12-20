@@ -2,22 +2,30 @@
 jlens.py: J-lens vectors in probe form, following "Verbalizable Representations Form a Global
 Workspace in Language Models" (Gurnee et al., 2026).
 
-The paper's J-lens matrix at layer l is the averaged Jacobian
+The paper's J-lens matrix at layer l is the averaged Jacobian between residual streams
     J_l = E_{t, t' >= t, prompt} [ d h_final,t' / d h_l,t ]
-over pretraining-like text, read out as lens(h_l) = softmax(W_U norm(J_l h_l)). The rows of
-W_U J_l are the J-lens vectors, one per vocabulary token; a token's score is about <v_tok, h_l>.
+over pretraining-like text, read out as lens(h_l) = softmax(W_U norm(J_l h_l)): normalization and
+unembedding come AFTER the averaged Jacobian. With an RMSNorm of gain g, norm(z) = g * z / rms(z),
+and the rms is shared by every token, so token u's score is proportional to
+    <g * W_U[u], J_l h_l> = <J_l^T (g * W_U[u]), h_l>.
+The J-lens vector is v_l[u] = J_l^T w_u with w_u = g * W_U[u].
 
-We only need the vectors for a handful of target tokens, so we never build J_l. For token u:
-    S = sum over positions t' of logit_t'[u]
-    dS / d h_l,t = sum_{t'} (d logit_t'[u] / d h_l,t) = sum_{t' >= t} J_{t',t}^T W_U[u]
-(causality zeroes t' < t), so one backward pass gives that token's vector at every layer and every
-source position. Averaging over t and over prompts gives v_l[u]. The logit already includes the
-final norm, so this is the first-order effect on the output logit, as in the paper. The paper's
-exact readout normalization is not stated; we read scores as cosines, which the paper names as an
-option for the probe form.
+We never build J_l. For token u, with h_final the PRE-norm final residual:
+    S = sum over positions t' of <w_u, h_final,t'>
+    dS / d h_l,t = sum_{t' >= t} J_{t',t}^T w_u        (causality zeroes t' < t)
+so one backward pass gives the vector at every layer and source position; averaging over t and
+prompts gives v_l[u]. At the final layer only t' = t contributes, so v_final[u] = w_u exactly,
+which the tests check.
+
+--mode logit instead differentiates the actual output logit, which folds the final norm's
+Jacobian into the average: a reasonable probe of first-order influence on logits, but not the
+paper's definition. It is kept for comparison.
+
+--split-check estimates the vectors on two disjoint halves of the corpus and prints their cosine
+per layer, so unstable directions show up before anything is read into them.
 
 Usage (writes a cache the bear script loads):
-    uv run python -m whitebears.jlens --model Qwen/Qwen2.5-1.5B-Instruct --prompts 200
+    uv run python -m whitebears.jlens --model Qwen/Qwen2.5-1.5B-Instruct --prompts 200 --split-check
 """
 from __future__ import annotations
 
@@ -44,38 +52,45 @@ def corpus_texts(n, min_chars=600, seed=0):
     return out
 
 
-def jlens_vectors(model, tok, token_ids, texts, seq_len=128, log_every=25):
-    """Returns v [n_layers, n_tokens, d_model] (fp32): J-lens vectors for token_ids at every layer."""
+def readout_weights(model, token_ids, mode):
+    """w_u per token: g * W_U[u] (paper) or W_U[u] (logit mode, where the norm is differentiated)."""
+    W = model.lm_head.weight[token_ids].float()
+    if mode == "paper":
+        W = W * model.model.norm.weight.float()
+    return W  # [n_tokens, d]
+
+
+def jlens_vectors(model, token_ids, id_batches, mode="paper", log_every=25):
+    """id_batches: iterable of LongTensor [1, T]. Returns v [n_layers, n_tokens, d_model] in fp32."""
     n_layers, d = model.config.num_hidden_layers, model.config.hidden_size
     acc = torch.zeros(n_layers, len(token_ids), d, dtype=torch.float32, device=model.device)
-    count = 0
-    head = model.lm_head
-    t0 = time.time()
-    for i, text in enumerate(texts):
-        ids = tok(text, add_special_tokens=False, return_tensors="pt")["input_ids"][:, :seq_len].to(model.device)
-        if ids.shape[1] < 16:
-            continue
-        # parameters are frozen, so start the graph at the embeddings
-        emb = model.get_input_embeddings()(ids).detach().requires_grad_(True)
-        out = model(inputs_embeds=emb, output_hidden_states=True)
-        hs = out.hidden_states[1 : n_layers + 1]  # layer outputs; HF feeds these same tensors onward
-        # hs[-1] is post final-norm in HF Qwen2/Llama; logits = lm_head(hs[-1])
-        for h in hs[:-1]:
-            h.retain_grad()
-        final = hs[-1]
-        final.retain_grad()
-        logits = head(final)  # [1, T, V]
-        for j, u in enumerate(token_ids):
-            for h in hs:
-                h.grad = None
-            logits[0, :, u].float().sum().backward(retain_graph=j < len(token_ids) - 1)
-            for L in range(n_layers - 1):
-                acc[L, j] += hs[L].grad[0].float().mean(0)
-            # the last layer's own output: its gradient is just the final-norm-inclusive readout
-            acc[n_layers - 1, j] += final.grad[0].float().mean(0)
-        count += 1
-        if log_every and (i + 1) % log_every == 0:
-            print(f"  {i + 1}/{len(texts)} prompts ({time.time() - t0:.0f}s)", flush=True)
+    W = readout_weights(model, token_ids, mode).to(model.device)
+    captured = {}
+    hook = model.model.norm.register_forward_hook(lambda m, inp, out: captured.__setitem__("pre", inp[0]))
+    count, t0 = 0, time.time()
+    try:
+        for i, ids in enumerate(id_batches):
+            ids = ids.to(model.device)
+            emb = model.get_input_embeddings()(ids).detach().requires_grad_(True)  # params frozen
+            out = model(inputs_embeds=emb, output_hidden_states=True)
+            mids = list(out.hidden_states[1:n_layers])  # outputs of layers 1..n-1, fed onward unchanged
+            pre = captured["pre"]  # output of the last layer, before the final norm
+            normed = out.hidden_states[n_layers]
+            last = pre if mode == "paper" else normed
+            for h in mids + [last]:
+                h.retain_grad()
+            for j in range(len(token_ids)):
+                for h in mids + [last]:
+                    h.grad = None
+                S = (last[0].float() * W[j]).sum()
+                S.backward(retain_graph=j < len(token_ids) - 1)
+                for L, h in enumerate(mids + [last]):
+                    acc[L, j] += h.grad[0].float().mean(0)
+            count += 1
+            if log_every and (i + 1) % log_every == 0:
+                print(f"  {i + 1} prompts ({time.time() - t0:.0f}s)", flush=True)
+    finally:
+        hook.remove()
     return acc / max(count, 1)
 
 
@@ -88,6 +103,8 @@ def main(argv=None):
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--prompts", type=int, default=200)
     ap.add_argument("--seq-len", type=int, default=128)
+    ap.add_argument("--mode", choices=["paper", "logit"], default="paper")
+    ap.add_argument("--split-check", action="store_true", help="also report agreement between corpus halves")
     ap.add_argument("--out", default="runs")
     ap.add_argument("--cpu", action="store_true")
     args = ap.parse_args(argv)
@@ -97,18 +114,37 @@ def main(argv=None):
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype).to(device).eval()
     for p in model.parameters():
-        p.requires_grad_(False)  # gradients flow to activations only
+        p.requires_grad_(False)
 
     concepts = [(c, tok(" " + c, add_special_tokens=False)["input_ids"]) for c in CONCEPTS]
     concepts = [(c, t[0]) for c, t in concepts if len(t) == 1]
-    print(f"model={args.model} device={device} concepts={len(concepts)} prompts={args.prompts} seq_len={args.seq_len}")
+    token_ids = [t for _, t in concepts]
+    print(f"model={args.model} device={device} mode={args.mode} concepts={len(concepts)} "
+          f"prompts={args.prompts} seq_len={args.seq_len}")
     texts = corpus_texts(args.prompts)
-    v = jlens_vectors(model, tok, [t for _, t in concepts], texts, args.seq_len)
+    batches = [tok(t, add_special_tokens=False, return_tensors="pt")["input_ids"][:, : args.seq_len] for t in texts]
+    batches = [b for b in batches if b.shape[1] >= 16]
+
+    if args.split_check:
+        half = len(batches) // 2
+        va = jlens_vectors(model, token_ids, batches[:half], args.mode)
+        vb = jlens_vectors(model, token_ids, batches[half:], args.mode)
+        v = (va * half + vb * (len(batches) - half)) / len(batches)
+        cos = torch.nn.functional.cosine_similarity(va, vb, dim=-1)  # [L, C]
+        ca, cb = va - va.mean(1, keepdim=True), vb - vb.mean(1, keepdim=True)
+        ccos = torch.nn.functional.cosine_similarity(ca, cb, dim=-1)
+        print(f"\nsplit-half agreement ({half} vs {len(batches) - half} prompts), mean over concepts:")
+        print("layer   raw cos   centered cos   worst centered")
+        for L in range(cos.shape[0]):
+            print(f"{L + 1:>5} {cos[L].mean():>9.3f} {ccos[L].mean():>14.3f} {ccos[L].min():>16.3f}")
+    else:
+        v = jlens_vectors(model, token_ids, batches, args.mode)
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"jlens_{args.model.split('/')[-1]}_p{args.prompts}.pt"
-    torch.save({"model": args.model, "concepts": [c for c, _ in concepts], "token_ids": [t for _, t in concepts],
-                "vectors": v.cpu(), "prompts": len(texts), "seq_len": args.seq_len}, path)
+    path = out / f"jlens_{args.model.split('/')[-1]}_{args.mode}_p{len(batches)}.pt"
+    torch.save({"model": args.model, "mode": args.mode, "concepts": [c for c, _ in concepts],
+                "token_ids": token_ids, "vectors": v.cpu(), "prompts": len(batches), "seq_len": args.seq_len}, path)
     print(f"wrote {path}  shape {tuple(v.shape)}")
 
 
