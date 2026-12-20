@@ -22,7 +22,7 @@ import torch
 import torch.nn.functional as F
 
 from .bears import SENTENCES, TEMPLATES, build_template
-from .replication import REP_SENTENCES, REP_TEMPLATES
+from .replication import REP_SENTENCES, REP_TEMPLATES, check_replication_cache
 
 DEFAULT = Path("runs/jlens_Qwen2.5-1.5B-Instruct_paper_p200.pt")
 REP_DEFAULT = Path("runs/jlens_Qwen2.5-1.5B-Instruct_paper_p200_replication.pt")
@@ -250,6 +250,13 @@ def main(argv=None):
         if min(args.batch, args.chunk, args.n_sentences) < 1 or args.n_sentences > len(sentences):
             parser.error("Use positive batch/chunk sizes and a valid number of sentences")
         cache = torch.load(args.cache, map_location="cpu", weights_only=True)
+        if args.set == "replication":
+            try:
+                check_replication_cache(cache)
+            except ValueError as exc:
+                parser.error(str(exc))
+            if args.model_path or args.device != "cuda" or not cache.get("gpu"):
+                print("Warning: custom source, CPU or legacy cache. Results will be exploratory only.")
         source = args.model_path or cache["model"]
         tok = AutoTokenizer.from_pretrained(source)
         dtype = torch.bfloat16 if args.bf16 or args.device == "cuda" else torch.float32
@@ -259,6 +266,9 @@ def main(argv=None):
                 dict(cache_sha256=hashlib.sha256(args.cache.read_bytes()).hexdigest(),
                      code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                      torch=str(torch.__version__), transformers=transformers.__version__,
+                     model_source=source, gpu=torch.cuda.get_device_name() if args.device == "cuda" else None,
+                     calibration={k: cache.get(k) for k in
+                                  ("mode", "prompts", "seq_len", "corpus", "dtype", "device", "gpu", "revision")},
                      device=args.device, batch=args.batch, chunk=args.chunk,
                      revision=getattr(model.config, "_commit_hash", None), set=args.set),
                 templates)

@@ -90,3 +90,79 @@ def test_replication_pipeline_end_to_end(tiny, tmp_path):
 
 
 from whitebears.test_jlens import tiny  # noqa: E402,F401  (fixture)
+
+
+
+def test_single_phrase_dip_is_not_two_independent_effects():
+    w = {t: [0.5] * 20 for t in REP_TEMPLATES}
+    w["dont_think"] = [0.3] * 20
+    v = evaluate(w)
+    h = v["held_out"]
+    for key in ("intent", "negation"):
+        assert v["P2"][key]["mean"] == pytest.approx(-0.08)
+        assert v["P2"][key + "_account"]
+        assert h[key]["ci"] == (0, 0)
+    assert h["prediction"]["mean"] == pytest.approx(0.5)
+    assert h["interaction"]["ci"] == pytest.approx((-0.2, -0.2))
+
+
+def test_held_out_is_paired_and_independent_of_target():
+    w = _synthetic(-0.1, -0.2, noise=0)
+    for t in FACTORS:
+        w[t] = np.asarray(w[t]) + np.linspace(-0.1, 0.1, 20)
+    h = evaluate(w)["held_out"]
+    assert h["negation"]["mean"] == pytest.approx(-0.1)
+    assert h["intent"]["mean"] == pytest.approx(-0.2)
+    assert h["interaction"]["ci"] == pytest.approx((0, 0))
+    w["dont_think"][:] = 0.99
+    assert evaluate(w)["held_out"]["prediction"] == h["prediction"]
+
+
+@pytest.mark.parametrize("below,above,p,passed", [(0, 1, 1, False), (0, 0, None, False),
+                                                  (13, 0, 2**-12, False), (14, 0, 2**-13, True)])
+def test_ties_only_leave_the_sign_test(below, above, p, passed):
+    w = _synthetic(0, 0)
+    w["dont_think"] = [0.4]*below + [0.6]*above + [0.5]*(20-below-above)
+    result = evaluate(w)["P1"]
+    assert result["sign_test_p"] == p
+    assert result["sign_test_n"] == below + above
+    assert result["concepts"] == 20 and result["passed"] == passed
+
+
+def test_cache_preflight_and_manifest():
+    from whitebears.replication import MODEL, CORPUS, check_replication_cache, protocol_issues
+    meta = dict(mode="paper", prompts=200, seq_len=128, device="cuda", dtype="torch.bfloat16",
+                gpu="NVIDIA GeForce RTX 4060", corpus=CORPUS)
+    cache = dict(meta, concepts=REP_CONCEPTS, model=MODEL)
+    check_replication_cache(cache)
+    for k, v in dict(model="other", concepts=[], prompts=199, seq_len=64, mode="logit", dtype="fp32").items():
+        with pytest.raises(ValueError):
+            check_replication_cache({**cache, k: v})
+    m = dict(model=MODEL, concepts=REP_CONCEPTS, sentences=REP_SENTENCES, conditions=list(REP_TEMPLATES),
+             templates=REP_TEMPLATES, dtype="torch.bfloat16")
+    assert protocol_issues(m)
+    m["provenance"] = dict(model_source=MODEL, device="cuda", gpu=meta["gpu"], calibration=meta, set="replication")
+    assert not protocol_issues(m)
+    for section, key in [(m, "dtype"), (m["provenance"], "model_source"), (meta, "prompts"), (meta, "gpu")]:
+        old = section.pop(key)
+        assert protocol_issues(m)
+        section[key] = old
+    with pytest.raises(ValueError):
+        protocol_issues(dict(m, sentences=REP_SENTENCES[:-1]))
+
+
+def test_legacy_cli_marks_exploratory_and_handles_all_ties(tmp_path, monkeypatch, capsys):
+    import json
+    from whitebears import replication
+    m = dict(concepts=REP_CONCEPTS, sentences=REP_SENTENCES, conditions=list(REP_TEMPLATES),
+             templates=REP_TEMPLATES)
+    (tmp_path / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    w = {t: [0.5] * 20 for t in REP_TEMPLATES}
+    monkeypatch.setattr(replication, "load_window", lambda folder: (w, {}))
+    replication.main([str(tmp_path)])
+    assert "EXPLORATORY ONLY" in capsys.readouterr().out
+    assert not (tmp_path / "replication_verdict.json").exists()
+    v = json.loads((tmp_path / "replication_exploratory.json").read_text())["verdict"]
+    assert not v["protocol"]["metadata_match"]
+    assert v["P1"]["sign_test_p"] is None
+    assert v["held_out"]["prediction"]["mean"] == 0.5

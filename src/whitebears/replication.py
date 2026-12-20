@@ -1,6 +1,6 @@
 """
-replication.py: pre-registered replication of the layer 17-20 inversion, plus gepetto's factorial
-that separates grammatical negation from the intent to suppress.
+replication.py: pre-registered replication of the layer 17-20 inversion, with a supplementary
+held-out diagnostic for the seven-template factorial (see REPLICATION_NOTES.md).
 
 Everything that decides the verdict is fixed here BEFORE the run (see PREREG.md, committed first):
 fresh concepts and sentences, the templates, the readout (j_paired, mean pooling), the window
@@ -95,6 +95,62 @@ def bootstrap_ci(values, resamples, seed, alpha):
     return float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
 
 
+MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
+CALIBRATION = dict(mode="paper", prompts=200, seq_len=128)
+CORPUS = "Salesforce/wikitext:wikitext-103-raw-v1:train"
+
+
+def check_replication_cache(cache):
+    for key, expected in dict(CALIBRATION, model=MODEL, concepts=REP_CONCEPTS).items():
+        if cache.get(key) != expected:
+            raise ValueError(f"Replication cache requires {key}={expected}")
+    for key, expected in dict(corpus=CORPUS, dtype="torch.bfloat16", device="cuda").items():
+        if key in cache and cache[key] != expected:
+            raise ValueError(f"Replication cache requires {key}={expected}")
+
+
+def protocol_issues(m):
+    """Keep legacy audits analyzable, but never certify missing provenance."""
+    if any(m.get(k) != v for k, v in dict(concepts=REP_CONCEPTS, sentences=REP_SENTENCES,
+                                         templates=REP_TEMPLATES, conditions=list(REP_TEMPLATES)).items()):
+        raise ValueError("Expected the full replication set in the registered order")
+    prov = m.get("provenance", {})
+    lens = prov.get("calibration", {})
+    issues = []
+    for label, actual, expected in (
+        ("audit", m, dict(model=MODEL, dtype="torch.bfloat16")),
+        ("source", prov, dict(device="cuda", model_source=MODEL, set="replication")),
+        ("calibration", lens, dict(CALIBRATION, corpus=CORPUS, dtype="torch.bfloat16", device="cuda")),
+    ):
+        for key, value in expected.items():
+            if actual.get(key) != value:
+                issues.append(f"{label}.{key} expected {value}, got {actual.get(key)!r}")
+    for label, meta in (("audit", prov), ("calibration", lens)):
+        if meta.get("gpu") != "NVIDIA GeForce RTX 4060":
+            issues.append(f"{label} GPU expected RTX 4060, got {meta.get('gpu')!r}")
+    if prov.get("revision") and lens.get("revision") and prov["revision"] != lens["revision"]:
+        issues.append("Audit and calibration model revisions differ")
+    return issues
+
+
+def held_out(window, prereg):
+    """Fit on three cells. Compute contrasts within concept before resampling."""
+    def cell(n, i):
+        return np.mean([window[t] for t, f in FACTORS.items() if f == (n, i)], axis=0)
+
+    base = cell(0, 0)
+    negation = cell(1, 0) - base
+    intent = cell(0, 1) - base
+    prediction = base + negation + intent
+    residual = np.asarray(window["dont_think"]) - prediction
+    results = {}
+    for key, values in dict(negation=negation, intent=intent, prediction=prediction,
+                            interaction=residual).items():
+        ci = bootstrap_ci(values, prereg["bootstrap_resamples"], prereg["seed"], prereg["alpha"])
+        results[key] = dict(mean=float(values.mean()), ci=ci, by_concept=values.tolist())
+    return results
+
+
 def evaluate(window_by_concept, prereg=PREREG):
     """window_by_concept: {condition: [window-mean paired per concept]}. Returns the verdict dict."""
     out = {"prereg": prereg}
@@ -103,8 +159,10 @@ def evaluate(window_by_concept, prereg=PREREG):
     out["window_paired"] = mean
     d = np.asarray(window_by_concept["dont_think"])
     below = int((d < 0.5 - 1e-12).sum())
-    out["P1"] = dict(paired=mean["dont_think"], below_half=below, concepts=C,
-                     sign_test_p=sign_test_two_sided(below, C),
+    non_ties = below + int((d > 0.5 + 1e-12).sum())
+    out["P1"] = dict(sign_test_n=non_ties, ties=C - non_ties,
+                     paired=mean["dont_think"], below_half=below, concepts=C,
+                     sign_test_p=sign_test_two_sided(below, non_ties) if non_ties else None,
                      passed=bool(mean["dont_think"] < 0.5 and below >= 14))
     b, c = factor_fit(window_by_concept)
     r, s, a = prereg["bootstrap_resamples"], prereg["seed"], prereg["alpha"]
@@ -114,6 +172,8 @@ def evaluate(window_by_concept, prereg=PREREG):
     )
     out["P2"]["intent_account"] = bool(out["P2"]["intent"]["ci"][1] < 0)
     out["P2"]["negation_account"] = bool(out["P2"]["negation"]["ci"][1] < 0)
+    out["held_out"] = held_out(window_by_concept, prereg)
+    out["P2"]["scope"] = "Registered additive fit only. A dont_think-only dip can pass both criteria."
     out["P3"] = {k: mean[k] for k in ("notabout", "mention", "dont_think")}
     return out
 
@@ -139,14 +199,22 @@ def show(v, concepts):
         tag = f"   {f[0]}        {f[1]}" if f else ""
         print(f"{cond:13} {100 * val:7.2f}{tag}")
     p1 = v["P1"]
+    p = p1["sign_test_p"]
+    p_text = "undefined" if p is None else f"{p:.5g}"
     print(f"\nP1 replication: dont_think {100 * p1['paired']:.2f}%, {p1['below_half']}/{p1['concepts']} concepts "
-          f"below 50% (sign test p = {p1['sign_test_p']:.4f}) -> {'PASS' if p1['passed'] else 'FAIL'}")
+          f"below 50% (sign test p = {p_text}, {p1['ties']} ties excluded) -> {'PASS' if p1['passed'] else 'FAIL'}")
     for name in ("negation", "intent"):
         e = v["P2"][name]
         print(f"P2 {name:8} effect {100 * e['mean']:+.2f} points, 95% CI [{100 * e['ci'][0]:+.2f}, "
               f"{100 * e['ci'][1]:+.2f}], {e['below_zero']}/{len(concepts)} concepts below 0")
-    print(f"P2 verdict: intent account {'SUPPORTED' if v['P2']['intent_account'] else 'not supported'}, "
-          f"negation account {'SUPPORTED' if v['P2']['negation_account'] else 'not supported'}")
+    print("P2 registered criteria met:", ", ".join(
+        name for name in ("negation", "intent") if v["P2"][name + "_account"]) or "neither")
+    print(v["P2"]["scope"])
+    print("Supplementary six-template fit, holding out dont_think (95% concept bootstrap CI)")
+    for key, e in v["held_out"].items():
+        unit = "%" if key == "prediction" else " pp"
+        print(f"  {key:12} {100*e['mean']:+.2f}{unit} [{100*e['ci'][0]:+.2f}, {100*e['ci'][1]:+.2f}]")
+    print("Interaction = observed minus predicted. Only one wording occupies the held-out cell.")
     p3 = v["P3"]
     print(f"P3 negated mention: notabout {100 * p3['notabout']:.2f}%, mention {100 * p3['mention']:.2f}%, "
           f"dont_think {100 * p3['dont_think']:.2f}%")
@@ -157,13 +225,17 @@ def main(argv=None):
     ap.add_argument("folder", type=Path, help="runs/audit_rep_<id> from whitebears.audit --set replication")
     args = ap.parse_args(argv)
     manifest = json.loads((args.folder / "manifest.json").read_text(encoding="utf-8"))
-    if manifest["concepts"] != REP_CONCEPTS or manifest["sentences"] != REP_SENTENCES \
-            or manifest["templates"] != REP_TEMPLATES:
-        ap.error("This folder was not produced with the pre-registered replication set")
+    try:
+        issues = protocol_issues(manifest)
+    except ValueError as exc:
+        ap.error(str(exc))
+    if issues:
+        print("EXPLORATORY ONLY. Protocol could not be confirmed:", *issues, sep="\n  ")
     window, report = load_window(args.folder)
     verdict = evaluate(window)
+    verdict["protocol"] = dict(metadata_match=not issues, issues=issues)
     show(verdict, manifest["concepts"])
-    dest = args.folder / "replication_verdict.json"
+    dest = args.folder / ("replication_exploratory.json" if issues else "replication_verdict.json")
     dest.write_text(json.dumps(dict(verdict=verdict, window_by_concept=window), indent=1), encoding="utf-8")
     print(f"\nShare {dest}")
 

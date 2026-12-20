@@ -113,7 +113,7 @@ def main(argv=None):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     from .bears import CONCEPTS
-    from .replication import REP_CONCEPTS
+    from .replication import CORPUS, REP_CONCEPTS
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
@@ -137,6 +137,8 @@ def main(argv=None):
     names = REP_CONCEPTS if args.set == "replication" else CONCEPTS
     concepts = [(c, tok(" " + c, add_special_tokens=False)["input_ids"]) for c in names]
     concepts = [(c, t[0]) for c, t in concepts if len(t) == 1]
+    if args.set == "replication" and len(concepts) != len(names):
+        ap.error("Every replication concept must tokenize as a single token")
     token_ids = [t for _, t in concepts]
     print(f"model={args.model} device={device} mode={args.mode} concepts={len(concepts)} "
           f"prompts={args.prompts} seq_len={args.seq_len}")
@@ -165,6 +167,9 @@ def main(argv=None):
     suffix = "_replication" if args.set == "replication" else ""
     path = out / f"jlens_{args.model.split('/')[-1]}_{args.mode}_p{len(batches)}{suffix}.pt"
     torch.save({"model": args.model, "mode": args.mode, "concepts": [c for c, _ in concepts],
+                "corpus": CORPUS, "dtype": str(model.dtype), "device": device,
+                "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
+                "revision": getattr(model.config, "_commit_hash", None),
                 "token_ids": token_ids, "vectors": v.cpu(), "mean_residual": means.cpu(),
                 "mean_normed_final": mean_normed.cpu(), "prompts": len(batches), "seq_len": args.seq_len}, path)
     print(f"wrote {path}  shape {tuple(v.shape)}")
