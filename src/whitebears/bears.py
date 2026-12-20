@@ -228,7 +228,7 @@ def main(argv=None):
     name = f"bears_{args.model.split('/')[-1]}_top{args.topk}{'_jlens' if jl else ''}_{int(time.time())}.json"
     (out / name).write_text(json.dumps({
         "args": vars(args), "concepts": [c for c, _ in concepts],
-        "hit_rate": rates, "jlens_mode": cache["mode"] if args.jlens else None, "trials": trials,
+        "hit_rate": rates, "jlens_mode": jmode if args.jlens else None, "trials": trials,
     }))
     print(f"\nwrote {out / name}")
 
