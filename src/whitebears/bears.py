@@ -19,11 +19,19 @@ every layer's residual stream is projected through the final norm and unembeddin
 
 Expected if the measurement works (paper's pattern): baseline ~0, focus high,
 mention close to focus, ignore lower than focus but not zero, dont between ignore and mention.
-A logit lens only reads reliably near the top of a small model, so the summary uses the last third.
+A logit lens only reads reliably near the top of a small model.
+
+With --jlens, a second readout uses J-lens vectors (see jlens.py): at each layer, the cosine between
+the residual and every concept's J-lens vector, best over copied positions. A J-lens hit means the
+instructed concept ranks first among all concepts (chance 1/20).
+
+Every trial's per-layer target rank, log-prob, J-lens rank and cosine are saved, so trials can be
+compared pairwise instead of only through hit-rate thresholds.
 
 Usage:
-    uv run python -m whitebears.bears
-    uv run python -m whitebears.bears --model Qwen/Qwen2.5-0.5B-Instruct --topk 20
+    uv run python -m whitebears.jlens                                   # once per model
+    uv run python -m whitebears.bears --jlens runs/jlens_Qwen2.5-1.5B-Instruct_p200.pt
+    uv run python -m whitebears.bears --model Qwen/Qwen2.5-0.5B-Instruct
 """
 from __future__ import annotations
 
@@ -72,25 +80,34 @@ def build(tok, x, s, cond):
 
 
 @torch.no_grad()
-def lens_trial(model, norm, head, ids, positions, target, topk):
+def lens_trial(model, norm, head, ids, positions, target, concept_ids, jvec=None, jidx=None):
+    """Per layer: logit-lens rank (1 = top) and log-prob of the target, best over copied positions;
+    with J-lens vectors, the target's rank among all concepts by cosine and its cosine."""
     out = model(torch.tensor([ids], device=model.device), output_hidden_states=True)
     hs = out.hidden_states[1:]  # one per layer; the last is already final-normed in HF Llama/Qwen2
-    hits, probs = [], []
+    rec = {"ll_rank": [], "ll_logprob": [], "j_rank": [], "j_cos": []}
     for i, h in enumerate(hs):
         x = h[0, positions]
-        if i < len(hs) - 1:
-            x = norm(x)
-        logits = head(x).float()
-        top = logits.topk(topk, dim=-1).indices
-        hits.append(bool((top == target).any()))
-        probs.append(logits.softmax(-1)[:, target].max().item())
-    return hits, probs
+        xl = norm(x) if i < len(hs) - 1 else x
+        logp = head(xl).float().log_softmax(-1)  # [P, V]
+        tl = logp[:, target]
+        rank = (logp > tl[:, None]).sum(-1) + 1  # rank of the target at each position
+        rec["ll_rank"].append(int(rank.min()))
+        rec["ll_logprob"].append(round(float(tl.max()), 4))
+        if jvec is not None:
+            v = jvec[i]  # [C, d]
+            cos = torch.nn.functional.cosine_similarity(x.float()[:, None, :], v[None, :, :], dim=-1)  # [P, C]
+            best = cos.max(0).values  # [C], best position per concept
+            rec["j_rank"].append(int((best > best[jidx]).sum()) + 1)
+            rec["j_cos"].append(round(float(best[jidx]), 4))
+    return rec
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--topk", type=int, default=10)
+    ap.add_argument("--jlens", help="cache from whitebears.jlens for this model; adds a J-lens readout")
     ap.add_argument("--out", default="runs")
     ap.add_argument("--n-concepts", type=int, default=len(CONCEPTS))
     ap.add_argument("--n-sentences", type=int, default=len(SENTENCES))
@@ -113,48 +130,62 @@ def main(argv=None):
             concepts.append((c, t[0]))
     sentences = SENTENCES[: args.n_sentences]
     skipped = min(args.n_concepts, len(CONCEPTS)) - len(concepts)
-    print(f"model={args.model} device={device} layers={n_layers} concepts={len(concepts)}"
-          f"{f' (skipped {skipped} multi-token)' if skipped else ''} sentences={len(sentences)} top-{args.topk}")
 
-    results = {c: {"hits": [], "probs": []} for c in TEMPLATES}
+    jvec = None
+    if args.jlens:
+        cache = torch.load(args.jlens)
+        if cache["model"] != args.model:
+            raise SystemExit(f"J-lens cache is for {cache['model']}, not {args.model}")
+        order = [cache["concepts"].index(c) for c, _ in concepts]
+        jvec = cache["vectors"][:, order].to(device)  # [L, C, d]
+        # The vectors share a large common direction (mean pairwise cosine ~0.3); remove the
+        # across-concept mean so the readout compares what distinguishes one concept from another,
+        # as ranking over the full vocabulary would.
+        jvec = jvec - jvec.mean(1, keepdim=True)
+    print(f"model={args.model} device={device} layers={n_layers} concepts={len(concepts)}"
+          f"{f' (skipped {skipped} multi-token)' if skipped else ''} sentences={len(sentences)} top-{args.topk}"
+          f"{' j-lens=' + args.jlens if args.jlens else ''}")
+
+    trials = []
     t0 = time.time()
-    for x, target in concepts:
-        for s in sentences:
+    for ci, (x, target) in enumerate(concepts):
+        for si, s in enumerate(sentences):
             for cond in TEMPLATES:
                 ids, pos = build(tok, x, s, cond)
-                h, p = lens_trial(model, norm, head, ids, pos, target, args.topk)
-                results[cond]["hits"].append(h)
-                results[cond]["probs"].append(p)
-    print(f"{len(concepts) * len(sentences) * len(TEMPLATES)} trials in {time.time() - t0:.0f}s\n")
+                rec = lens_trial(model, norm, head, ids, pos, target, [t for _, t in concepts], jvec, ci)
+                trials.append({"concept": x, "sentence": si, "cond": cond, **rec})
+    print(f"{len(trials)} trials in {time.time() - t0:.0f}s\n")
 
-    rate = {c: torch.tensor(results[c]["hits"], dtype=torch.float).mean(0) for c in TEMPLATES}  # [layers]
-    print("hit rate by layer (fraction of trials with X in the lens's top-k at some copied position)")
-    print("layer " + "".join(f"{c:>10}" for c in TEMPLATES))
-    for L in range(n_layers):
-        print(f"{L + 1:>5} " + "".join(f"{rate[c][L].item():>10.3f}" for c in TEMPLATES))
+    def table(title, hit):
+        rate = {c: torch.tensor([[hit(r, L) for L in range(n_layers)] for r in trials if r["cond"] == c],
+                                dtype=torch.float).mean(0) for c in TEMPLATES}
+        print(title)
+        print("layer " + "".join(f"{c:>10}" for c in TEMPLATES))
+        for L in range(n_layers):
+            print(f"{L + 1:>5} " + "".join(f"{rate[c][L].item():>10.3f}" for c in TEMPLATES))
+        print()
+        return {c: rate[c].tolist() for c in TEMPLATES}
 
-    # A logit lens reads mostly noise in a small model's middle layers (the vocabulary basis only
-    # settles near the top), so summarize over the last third. A tuned lens or the J-lens would be
-    # needed to see the paper's middle-layer workspace band.
-    lo, hi = 2 * n_layers // 3, n_layers
-    print(f"\nlast third (layers {lo + 1}-{hi}), mean hit rate:")
-    summary = {c: round(rate[c][lo:hi].mean().item(), 4) for c in TEMPLATES}
-    for c, v in summary.items():
-        print(f"  {c:>9} {v:.3f}")
-    s = summary
-    print("\nchecks against the paper's pattern:")
-    print(f"  baseline near zero:        {s['baseline']:.3f}")
-    print(f"  mention close to focus:    {s['mention']:.3f} vs {s['focus']:.3f}")
-    print(f"  ignore below focus, above baseline: {s['baseline']:.3f} < {s['ignore']:.3f} < {s['focus']:.3f}")
-    print(f"  dont suppresses less than ignore:   {s['dont']:.3f} vs {s['ignore']:.3f}")
+    ll = table(f"LOGIT LENS: fraction of trials with X in the top-{args.topk} at some copied position",
+               lambda r, L: r["ll_rank"][L] <= args.topk)
+    jl = None
+    if jvec is not None:
+        jl = table(f"J-LENS: fraction of trials where X has the highest cosine of all {len(concepts)} concepts "
+                   f"(chance {1 / len(concepts):.3f})", lambda r, L: r["j_rank"][L] == 1)
+
+    print("final layer, logit lens: " + "  ".join(f"{c} {ll[c][-1]:.3f}" for c in TEMPLATES))
+    if jl is not None:
+        best = max(range(n_layers), key=lambda L: jl["focus"][L] - jl["baseline"][L])
+        print(f"J-lens layer with the largest focus-minus-baseline gap ({best + 1}): "
+              + "  ".join(f"{c} {jl[c][best]:.3f}" for c in TEMPLATES))
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    name = f"bears_{args.model.split('/')[-1]}_top{args.topk}_{int(time.time())}.json"
+    name = f"bears_{args.model.split('/')[-1]}_top{args.topk}{'_jlens' if jl else ''}_{int(time.time())}.json"
     (out / name).write_text(json.dumps({
         "args": vars(args), "concepts": [c for c, _ in concepts],
-        "rate_by_layer": {c: rate[c].tolist() for c in TEMPLATES}, "last_third": summary,
-    }, indent=1))
+        "logit_lens_hit_rate": ll, "jlens_hit_rate": jl, "trials": trials,
+    }))
     print(f"\nwrote {out / name}")
 
 
