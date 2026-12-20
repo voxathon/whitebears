@@ -29,6 +29,7 @@ per layer, so unstable directions show up before anything is read into them.
 
 Usage (writes a cache the bear script loads):
     uv run python -m whitebears.jlens --model Qwen/Qwen2.5-1.5B-Instruct --prompts 200 --split-check
+    uv run python -m whitebears.jlens --set replication      # fresh concepts for the replication
 """
 from __future__ import annotations
 
@@ -112,6 +113,7 @@ def main(argv=None):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     from .bears import CONCEPTS
+    from .replication import REP_CONCEPTS
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
@@ -120,6 +122,8 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["paper", "logit"], default="paper")
     ap.add_argument("--split-check", action="store_true", help="also report agreement between corpus halves")
     ap.add_argument("--out", default="runs")
+    ap.add_argument("--set", choices=["main", "replication"], default="main",
+                    help="concept list: the original 20, or the 20 fresh replication concepts")
     ap.add_argument("--cpu", action="store_true")
     args = ap.parse_args(argv)
 
@@ -130,7 +134,8 @@ def main(argv=None):
     for p in model.parameters():
         p.requires_grad_(False)
 
-    concepts = [(c, tok(" " + c, add_special_tokens=False)["input_ids"]) for c in CONCEPTS]
+    names = REP_CONCEPTS if args.set == "replication" else CONCEPTS
+    concepts = [(c, tok(" " + c, add_special_tokens=False)["input_ids"]) for c in names]
     concepts = [(c, t[0]) for c, t in concepts if len(t) == 1]
     token_ids = [t for _, t in concepts]
     print(f"model={args.model} device={device} mode={args.mode} concepts={len(concepts)} "
@@ -157,7 +162,8 @@ def main(argv=None):
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"jlens_{args.model.split('/')[-1]}_{args.mode}_p{len(batches)}.pt"
+    suffix = "_replication" if args.set == "replication" else ""
+    path = out / f"jlens_{args.model.split('/')[-1]}_{args.mode}_p{len(batches)}{suffix}.pt"
     torch.save({"model": args.model, "mode": args.mode, "concepts": [c for c, _ in concepts],
                 "token_ids": token_ids, "vectors": v.cpu(), "mean_residual": means.cpu(),
                 "mean_normed_final": mean_normed.cpu(), "prompts": len(batches), "seq_len": args.seq_len}, path)

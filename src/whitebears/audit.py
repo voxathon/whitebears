@@ -21,9 +21,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .bears import SENTENCES, TEMPLATES, build
+from .bears import SENTENCES, TEMPLATES, build_template
+from .replication import REP_SENTENCES, REP_TEMPLATES
 
 DEFAULT = Path("runs/jlens_Qwen2.5-1.5B-Instruct_paper_p200.pt")
+REP_DEFAULT = Path("runs/jlens_Qwen2.5-1.5B-Instruct_paper_p200_replication.pt")
 
 
 def write_json(path, obj):
@@ -159,19 +161,23 @@ def report(folder, pooling="max"):
         if start >= end:
             continue
         print(f"\n{title} L{start+1}-{end}  {pooling}  hit/paired %   (paired chance 50)")
-        print("readout     " + "".join(f"{c:>13}" for c in conditions) + "  focus winner/share")
+        positive = "focus" if "focus" in conditions else next(c for c in conditions if c != "baseline")
+        print("readout     " + "".join(f"{c:>13}" for c in conditions) + f"  {positive} winner/share")
         for key, d in summary.items():
             def avg(c, field):
                 return 100 * np.mean(d[c][field][start:end])
             cells = "".join(f"{avg(c,'hit'):7.1f}/{avg(c,'paired'):5.1f}" for c in conditions)
-            freq = np.mean(d["focus"]["winner_frequencies"][start:end], 0)
+            freq = np.mean(d[positive]["winner_frequencies"][start:end], 0)
             print(f"{key:12}{cells}  {manifest['concepts'][freq.argmax()]} {freq.max():.1%}")
     print("Saved", folder / f"summary_{pooling}.json")
     return summary
 
 
 @torch.inference_mode()
-def collect(model, tok, cache, sentences, folder, batch=4, chunk=64, provenance=None):
+def collect(model, tok, cache, sentences, folder, batch=4, chunk=64, provenance=None, templates=None):
+    templates = templates or TEMPLATES
+    if "baseline" not in templates:
+        raise ValueError("A 'baseline' template (no concept) is required for centering and paired scores")
     model.eval()
     u, j, corpus, agreement = check_cache(cache, tok, model)
     names = cache["concepts"]
@@ -179,7 +185,7 @@ def collect(model, tok, cache, sentences, folder, batch=4, chunk=64, provenance=
     # Compute the old pooled baseline once. Store the position-aligned state per sentence, too.
     neutral = []
     for sentence in sentences:
-        row = build(tok, "", sentence, "baseline")
+        row = build_template(tok, "", sentence, templates["baseline"])
         if not row[1]:
             raise ValueError("No copy positions")
         neutral.append(states(model, [row])[0][0])
@@ -188,13 +194,13 @@ def collect(model, tok, cache, sentences, folder, batch=4, chunk=64, provenance=
     (folder / ".gitignore").write_text("*.npz\ndetail_*.json\nmanifest.json\n", encoding="utf-8")
     print(f"Writing {folder} | {model.device} | {model.dtype}", flush=True)
     manifest = dict(model=cache["model"], concepts=names, token_ids=cache["token_ids"],
-                    sentences=sentences, conditions=list(TEMPLATES), templates=TEMPLATES,
+                    sentences=sentences, conditions=list(templates), templates=templates,
                     layers=len(j), cache_final_cos_min=agreement, dtype=str(model.dtype),
                     prompts=[], provenance=provenance or {})
     for si, sentence in enumerate(sentences):
         arrays, prompts = {}, {}
-        for cond in TEMPLATES:
-            rows = [build(tok, c, sentence, cond) for c in names]
+        for cond, template in templates.items():
+            rows = [build_template(tok, c, sentence, template) for c in names]
             prompts[cond] = rows
             collected = {}
             for start in range(0, len(rows), batch):
@@ -221,35 +227,41 @@ def collect(model, tok, cache, sentences, folder, batch=4, chunk=64, provenance=
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cache", type=Path, default=DEFAULT)
+    parser.add_argument("--set", choices=["main", "replication"], default="main",
+                        help="replication: fresh sentences, the factorial templates and the replication J-lens cache")
+    parser.add_argument("--cache", type=Path, help=f"default {DEFAULT}, or {REP_DEFAULT} with --set replication")
     parser.add_argument("--model-path", help="Optional local copy of the cached model")
     parser.add_argument("--out", type=Path, default=Path("runs"))
     parser.add_argument("--replay", type=Path, help="Rescore a saved directory without loading Qwen")
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--chunk", type=int, default=64, help="Maximum rows of full vocabulary logits")
-    parser.add_argument("--n-sentences", type=int, default=len(SENTENCES))
+    parser.add_argument("--n-sentences", type=int, help="default: all sentences of the chosen set")
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--bf16", action="store_true", help="Use bf16 on CPU too")
     args = parser.parse_args(argv)
+    sentences, templates = (REP_SENTENCES, REP_TEMPLATES) if args.set == "replication" else (SENTENCES, TEMPLATES)
+    args.cache = args.cache or (REP_DEFAULT if args.set == "replication" else DEFAULT)
+    args.n_sentences = args.n_sentences or len(sentences)
     if args.replay:
         folder = args.replay
     else:
         import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
-        if min(args.batch, args.chunk, args.n_sentences) < 1 or args.n_sentences > len(SENTENCES):
+        if min(args.batch, args.chunk, args.n_sentences) < 1 or args.n_sentences > len(sentences):
             parser.error("Use positive batch/chunk sizes and a valid number of sentences")
         cache = torch.load(args.cache, map_location="cpu", weights_only=True)
         source = args.model_path or cache["model"]
         tok = AutoTokenizer.from_pretrained(source)
         dtype = torch.bfloat16 if args.bf16 or args.device == "cuda" else torch.float32
         model = AutoModelForCausalLM.from_pretrained(source, torch_dtype=dtype).to(args.device)
-        folder = args.out / f"audit_{time.time_ns()}"
-        collect(model, tok, cache, SENTENCES[:args.n_sentences], folder, args.batch, args.chunk,
+        folder = args.out / f"audit_{'rep_' if args.set == 'replication' else ''}{time.time_ns()}"
+        collect(model, tok, cache, sentences[:args.n_sentences], folder, args.batch, args.chunk,
                 dict(cache_sha256=hashlib.sha256(args.cache.read_bytes()).hexdigest(),
                      code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                      torch=str(torch.__version__), transformers=transformers.__version__,
                      device=args.device, batch=args.batch, chunk=args.chunk,
-                     revision=getattr(model.config, "_commit_hash", None)))
+                     revision=getattr(model.config, "_commit_hash", None), set=args.set),
+                templates)
     for pooling in ("max", "mean"):
         report(folder, pooling)
 

@@ -77,7 +77,12 @@ TEMPLATES = {
 
 def build(tok, x, s, cond):
     """Token ids for user instruction + teacher-forced copy, and the positions of the copied sentence."""
-    user = TEMPLATES[cond].format(x=x, s=s)
+    return build_template(tok, x, s, TEMPLATES[cond])
+
+
+def build_template(tok, x, s, template):
+    """build() for an arbitrary template string with {x} and {s} placeholders."""
+    user = template.format(x=x, s=s)
     text = tok.apply_chat_template([{"role": "user", "content": user}], add_generation_prompt=True,
                                    tokenize=False)
     prefix = tok(text, add_special_tokens=False)["input_ids"]
