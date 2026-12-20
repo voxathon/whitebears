@@ -1,0 +1,3 @@
+*.npz
+detail_*.json
+manifest.json
