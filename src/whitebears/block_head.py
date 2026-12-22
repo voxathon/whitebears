@@ -126,7 +126,7 @@ def scores(states, weight):
 @torch.no_grad()
 def evaluate(head, batch, weight):
     x, y = batch
-    losses, correct = [], []
+    losses, correct, guesses_all = [], [], []
     if head is not None:
         head.eval()
     for h, targets in zip(x.split(8), y.split(8)):
@@ -148,9 +148,14 @@ def evaluate(head, batch, weight):
             pred = torch.cat(guesses).view_as(targets)
         losses.append(loss.cpu())
         correct.append(pred.cpu().eq(targets))
+        guesses_all.append(pred.cpu()[:, 1:])
     nll = torch.cat(losses)
     hit = torch.cat(correct).float()
-    return dict(mean_nll=nll[:, 1:].mean().item(), mean_hit=hit[:, 1:].mean().item(),
+    guesses = torch.cat(guesses_all)
+    mode = guesses.flatten().mode().values.item()
+    return dict(mode_id=mode, mode_share=guesses.eq(mode).float().mean().item(),
+                constant_blocks=guesses.eq(guesses[:, :1]).all(1).sum().item(),
+                mean_nll=nll[:, 1:].mean().item(), mean_hit=hit[:, 1:].mean().item(),
                 nll=nll.mean(0).tolist(), hit=hit.mean(0).tolist(),
                 exact_prefix=hit.cumprod(1).sum(1).mean().item())
 
@@ -245,7 +250,7 @@ def main():
     weight = data["weight"].to(a.device)
     test = windows(data["valid"], a.horizon, a.examples, torch.Generator().manual_seed(42))
     train_ids = data["train"][1]
-    summary = dict(args=vars(a), model=data["model"], revision=data["revision"],
+    summary = dict(args={**vars(a), "model": data["model"]}, model=data["model"], revision=data["revision"],
                    dtype=str(weight.dtype), torch_version=torch.__version__,
                    source={k: dict(shape=list(data[k][1].shape),
                                    sha256=hashlib.sha256(data[k][1].numpy().tobytes()).hexdigest())
