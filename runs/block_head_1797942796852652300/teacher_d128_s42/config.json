@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "revision": null,
+  "source": {
+    "shape": [
+      32,
+      512
+    ],
+    "sha256": "fa1d8fe215a3d8b80918b40e395ea9838214ab7d8bf94b4dc463c5e53e8b6bbc"
+  },
+  "horizon": 64,
+  "examples": 512,
+  "seed": 42,
+  "temperature": 1.0,
+  "draws": 128,
+  "batch": 16,
+  "device": "cuda",
+  "dtype": "torch.bfloat16",
+  "torch": "2.11.0+cu128"
+}
