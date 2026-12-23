@@ -23,8 +23,73 @@ def windows(split, count, horizon, rng):
             ids[row[:, None], pos], row, t)
 
 
+def gaussian(prior, eps, posterior=None):
+    """Reparameterized draw and per-example analytic KL(q || p)."""
+    p, lp = prior.chunk(2, dim=-1)
+    lp = lp.clamp(-8, 5)
+    if posterior is None:
+        return p + (.5 * lp).exp() * eps, None
+    q, lq = posterior.chunk(2, dim=-1)
+    lq = lq.clamp(-8, 5)
+    kl = .5 * ((lq-lp).expm1() - (lq-lp) + (q-p).square() * (-lp).exp())
+    return q + (.5 * lq).exp() * eps, kl.sum(-1)
+
+
+class SharedLatent(nn.Module):
+    """Single block code, optionally with parallel sub-block codes conditional on it."""
+    def __init__(self, hidden, width, n, hierarchical):
+        super().__init__()
+        self.n = n
+        self.global_dim = 64 if hierarchical else 128
+        self.groups = min(n, 8) if hierarchical else 0
+        self.dim = self.global_dim + self.groups * 8
+        self.context = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, width), nn.GELU())
+        self.prior = nn.Linear(width, 2*self.global_dim)
+        self.future = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, width))
+        self.pos = nn.Parameter(.3 * torch.randn(n, width))
+        self.pool = nn.TransformerEncoderLayer(width, 4, 2*width, batch_first=True,
+                                                norm_first=True, dropout=0., activation="gelu")
+        self.posterior = nn.Linear(2*width, 2*self.global_dim)
+        # Use both shift and position-specific modulation to expose the common draw.
+        self.project = nn.Linear(self.global_dim, 2*width)
+        if self.groups:
+            idx = torch.arange(n) * self.groups // n
+            self.register_buffer("idx", idx)
+            pool = F.one_hot(idx, self.groups).float().T
+            self.register_buffer("pooling", pool / pool.sum(1, keepdim=True))
+            self.local_pos = nn.Parameter(.3 * torch.randn(self.groups, width))
+            self.local_context = nn.Linear(width + self.global_dim, width)
+            self.local_prior = nn.Linear(width, 16)
+            self.local_post = nn.Linear(2*width, 16)
+            self.local_project = nn.Linear(8, width, bias=False)
+
+    def forward(self, prefix, eps, future=None):
+        c = self.context(prefix)
+        q = None
+        if future is not None:
+            features = self.pool(self.future(future) + self.pos + c[:, None])
+            q = self.posterior(torch.cat((c, features.mean(1)), -1))
+        global_z, kl = gaussian(self.prior(c), eps[:, :self.global_dim], q)
+        shift, scale = self.project(global_z).chunk(2, dim=-1)
+        code = shift[:, None] + scale[:, None] * self.pos
+        if self.groups:
+            local_c = self.local_context(torch.cat((c, global_z), -1))
+            local_c = F.gelu(local_c[:, None] + self.local_pos)
+            q_local = None
+            if future is not None:
+                pooled = self.pooling @ features
+                q_local = self.local_post(torch.cat((local_c, pooled), -1))
+            noise = eps[:, self.global_dim:].reshape(len(prefix), self.groups, 8)
+            local_z, local_kl = gaussian(self.local_prior(local_c), noise, q_local)
+            code = code + self.local_project(local_z)[:, self.idx]
+            if kl is not None:
+                kl = kl + local_kl.sum(-1)
+        # Charge shared codes once per block, with loss units matching token-mean CE.
+        return code, None if kl is None else kl.mean() / self.n
+
+
 class Trajectory(nn.Module):
-    def __init__(self, hidden, horizon, width, depth, latent):
+    def __init__(self, hidden, horizon, width, depth, latent, layout="cvae"):
         super().__init__()
         self.n = horizon-1
         self.latent = latent
@@ -40,6 +105,31 @@ class Trajectory(nn.Module):
         # Only used while fitting and for an explicitly labeled reconstruction diagnostic.
         self.encoder = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, width),
                                      nn.GELU(), nn.Linear(width, 2*latent))
+
+        self.layout = layout
+        if layout in ("global", "hierarchical"):
+            self.encoder = SharedLatent(hidden, width, self.n, layout == "hierarchical")
+            self.noise = nn.Identity()
+        elif layout not in ("cvae", "deterministic"):
+            raise ValueError(layout)
+
+    def draw(self, prefix, future=None, generator=None):
+        if isinstance(self.encoder, SharedLatent):
+            eps = torch.randn(len(prefix), self.encoder.dim, device=prefix.device, generator=generator)
+            return self.encoder(prefix, eps, future)
+        eps = torch.randn(len(prefix), self.n, self.latent, device=prefix.device, generator=generator)
+        if self.layout == "deterministic":
+            return eps.zero_(), prefix.new_zeros(())
+        if future is None:
+            return eps, None
+        return self.posterior(future, eps)
+
+    @torch.no_grad()
+    def generate(self, prefix, weight, generator=None):
+        """One head call, one frozen projection, all H token IDs. No reference needed."""
+        prefix = prefix.float()
+        z, _ = self.draw(prefix, generator=generator)
+        return scores(self(prefix, z), weight).argmax(-1)
 
     def posterior(self, future, eps):
         mu, logvar = self.encoder(future).chunk(2, -1)
@@ -60,16 +150,14 @@ def fit(a, split, weight, stochastic):
     torch.manual_seed(a.seed)
     device = weight.device
     rng = torch.Generator().manual_seed(a.seed)
-    head = Trajectory(weight.size(1), a.horizon, a.width, a.depth, a.latent).to(device)
+    # Preserve the original boolean interface for callers and old checkpoints.
+    layout = ("cvae" if stochastic else "deterministic") if isinstance(stochastic, bool) else stochastic
+    head = Trajectory(weight.size(1), a.horizon, a.width, a.depth, a.latent, layout).to(device)
     opt = torch.optim.AdamW(head.parameters(), lr=a.lr)
     for step in range(a.steps):
         x, future, y, _, _ = windows(split, a.batch, a.horizon, rng)
         x, future = x.to(device), future.to(device)
-        eps = torch.randn(a.batch, head.n, a.latent, device=device)
-        if stochastic:
-            z, kl = head.posterior(future, eps)
-        else:
-            z, kl = torch.zeros_like(eps), x.new_zeros(())
+        z, kl = head.draw(x, future)
         states = head(x, z)[:, 1:]
         mse = F.mse_loss(states, future) / future.square().mean().clamp_min(1e-8)
         # Subsample the expensive vocabulary projection, not the trajectory.
@@ -115,15 +203,14 @@ def evaluate(a, head, batch, weight, mode):
     for i in range(0, len(x), a.batch):
         sl = slice(i, i+a.batch)
         prefix = x[sl].to(device).repeat_interleave(draws, 0)
-        eps = torch.randn(len(prefix), head.n, head.latent, device=device, generator=gen)
         if mode == "posterior":
-            eps, kl = head.posterior(future[sl].to(device).repeat_interleave(draws, 0), eps)
+            z, kl = head.draw(prefix, future[sl].to(device).repeat_interleave(draws, 0), gen)
             kls.append(float(kl) * len(prefix))
-        elif mode == "deterministic":
-            eps.zero_()
-        elif mode != "prior":
+        elif mode in ("prior", "deterministic"):
+            z, _ = head.draw(prefix, generator=gen)
+        else:
             raise ValueError(mode)
-        states = head(prefix, eps)[:, 1:].flatten(0, 1)
+        states = head(prefix, z)[:, 1:].flatten(0, 1)
         gold = labels[sl, 1:].repeat_interleave(draws, 0).flatten().to(device)
         for part, ids in zip(states.split(a.chunk), gold.split(a.chunk)):
             logits = scores(part, weight)
@@ -135,6 +222,7 @@ def evaluate(a, head, batch, weight, mode):
     stats = summarize(logp, pred, labels[:, 1:])
     if kls:
         stats["kl_per_position"] = sum(kls)/(len(x)*draws)
+        stats["kl_per_block"] = stats["kl_per_position"] * head.n
     first = torch.cat([scores(z.to(device), weight).argmax(-1) for z in x.split(a.chunk)]).cpu()
     return stats, torch.cat((first[:, None, None].expand(-1, draws, 1), pred), -1)
 
@@ -200,6 +288,8 @@ def main():
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--decode", action="store_true", help="Load tokenizer and write private sample text")
     p.add_argument("--judge", action="store_true", help="Load frozen LM after training for sequence scoring")
+    p.add_argument("--arms", nargs="+", choices=["deterministic", "cvae", "global", "hierarchical"],
+                   default=["deterministic", "cvae"], help="cvae is the original local-noise baseline")
     a = p.parse_args()
     if (min(a.steps, a.batch, a.width, a.depth, a.latent, a.examples, a.chunk, a.sample) < 1
             or a.width % 4 or a.draws < 2 or a.horizon < 3 or a.sample >= a.horizon
@@ -220,16 +310,17 @@ def main():
     def save():
         (root / "results.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
 
-    for mode in ("deterministic", "cvae"):
+    for mode in a.arms:
         print("Training", mode, flush=True)
-        head = fit(a, data["train"], w, mode == "cvae")
+        head = fit(a, data["train"], w, mode)
         torch.save(head.state_dict(), root / (mode + ".pt"))
-        for tag in (["prior", "posterior"] if mode == "cvae" else [mode]):
+        for tag in (["prior", "posterior"] if mode != "deterministic" else [mode]):
             stats, generated = evaluate(a, head, batch, w, tag)
-            report[tag] = stats
+            label = f"{mode}_{tag}" if mode in ("global", "hierarchical") else tag
+            report[label] = stats
             if tag != "posterior":
-                generations[tag] = generated
-            print(f"{tag:15} NLL {stats['nll']:.4f}   top1 {stats['hit']:.2%}   "
+                generations[label] = generated
+            print(f"{label:24} NLL {stats['nll']:.4f}   top1 {stats['hit']:.2%}   "
                   f"disagreement {stats['disagreement']:.2%}   adjacent {stats['adjacent_repeat']:.2%}   "
                   f"mode {stats['dominant_share']:.2%}", flush=True)
             save()
@@ -245,15 +336,33 @@ def main():
         model = AutoModelForCausalLM.from_pretrained(
             data["model"], revision=data.get("revision"), torch_dtype=data["weight"].dtype
         ).eval().requires_grad_(False).to(a.device)
-        prior = generations["prior"]
-        cases = dict(**generations, shuffled=permute_draws(prior, a.seed+999),
-                     reference=batch[2][:, None])
+        cases = dict(generations)
+        pairs = {}
+        for name, blocks in generations.items():
+            if name != "deterministic":
+                shuffled = name.removesuffix("prior") + "shuffled"
+                cases[shuffled] = permute_draws(blocks, a.seed+999)
+                pairs[name] = shuffled
+        cases["reference"] = batch[2][:, None]
         report["judge"] = {}
         for name, blocks in cases.items():
             losses = judge(model, data["valid"], batch, blocks, a.chunk)
             report["judge"][name] = dict(mean=losses.mean().item(), per_prefix=losses.tolist())
             print(f"Frozen LM NLL {name:15} {losses.mean().item():.4f}", flush=True)
             save()
+
+        report["coordination"] = {}
+        for name, shuffled in pairs.items():
+            intact = torch.tensor(report["judge"][name]["per_prefix"])
+            delta = torch.tensor(report["judge"][shuffled]["per_prefix"]) - intact
+            mixed = cases[shuffled][:, :, 1:]
+            repeat = mixed[:, :, 1:].eq(mixed[:, :, :-1]).float().mean().item()
+            report["coordination"][name] = dict(delta=delta.mean().item(), wins=int((delta > 0).sum()),
+                                                shuffled_adjacent_repeat=repeat)
+            print(f"{name}: shuffled - intact {delta.mean():+.5f} nats, "
+                  f"intact wins {int((delta > 0).sum())}/{len(delta)}, "
+                  f"adjacent {report[name]['adjacent_repeat']:.2%} -> {repeat:.2%} shuffled", flush=True)
+        save()
 
 
 if __name__ == "__main__":
