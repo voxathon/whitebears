@@ -180,6 +180,18 @@ def fit(a, split, weight, stochastic):
     return head.eval()
 
 
+def group_repeats(pred):
+    """Compare the same eight groups for every arm, excluding the fixed +1."""
+    n = pred.size(-1)
+    if n <= 8:
+        return {}
+    idx = torch.arange(n, device=pred.device) * 8 // n
+    inside = idx[1:] == idx[:-1]
+    equal = pred[:, :, 1:].eq(pred[:, :, :-1]).float()
+    return dict(within=equal[:, :, inside].mean().item(),
+                across=equal[:, :, ~inside].mean().item())
+
+
 def summarize(logp, pred, gold):
     # [examples, draws, learned positions]. No best-of-N selection.
     marginal = logp.logsumexp(1) - math.log(logp.size(1))
@@ -220,6 +232,7 @@ def evaluate(a, head, batch, weight, mode):
     pred = torch.cat(tokens).view(shape).cpu()
     logp = torch.cat(probs).view(shape).cpu()
     stats = summarize(logp, pred, labels[:, 1:])
+    stats["group_repeat"] = group_repeats(pred)
     if kls:
         stats["kl_per_position"] = sum(kls)/(len(x)*draws)
         stats["kl_per_block"] = stats["kl_per_position"] * head.n
@@ -323,6 +336,10 @@ def main():
             print(f"{label:24} NLL {stats['nll']:.4f}   top1 {stats['hit']:.2%}   "
                   f"disagreement {stats['disagreement']:.2%}   adjacent {stats['adjacent_repeat']:.2%}   "
                   f"mode {stats['dominant_share']:.2%}", flush=True)
+            rates = stats["group_repeat"]
+            if tag != "posterior" and rates:
+                print(f"  repeats inside groups {rates['within']:.2%}, "
+                      f"at boundaries {rates['across']:.2%}", flush=True)
             save()
         del head
     del w
