@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.distributions import Normal, kl_divergence
 
-from .trajectory import Trajectory, gaussian, fit, evaluate
+from .trajectory import Trajectory, gaussian, fit, evaluate, group_repeats
 from .test_trajectory import fixture
 
 
@@ -66,3 +66,9 @@ def test_group_boundaries():
     # Before decoder attention only the last group sees this perturbation.
     assert torch.equal(a[:, idx < 7], b[:, idx < 7])
     assert not torch.equal(a[:, idx == 7], b[:, idx == 7])
+
+
+def test_group_repeats():
+    ids = (torch.arange(63) * 8 // 63)[None, None]
+    assert group_repeats(ids) == {"within": 1., "across": 0.}
+    assert group_repeats(ids[..., :8]) == {}
