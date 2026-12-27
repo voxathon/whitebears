@@ -1,5 +1,7 @@
 # White Bears overnight battery
 
+**Correction for all overnight runs.** The planted maximum-length graphs leak the destination. A two-edge rule that ignores departure solves every one of them. Exclude the entire `long_*` family from claims about depth generalization. Use [the paired crossings audit](CROSSINGS.md) on saved checkpoints. Keep the original files in place for resume.
+
 From the repository root on Windows, run
 
     uv run python -m whitebears.overnight --device cuda --keep
@@ -31,7 +33,7 @@ The [railway](RAILWAY.md) gets two histories with identical tracks. At loop 5 an
 2. Compare **short_pair**, **mid_pair** and **wait_pair** after gaps of 4, 16 and 52. **wait_local** asks the same trained readout for the destination from B immediately before diversion. **wait_given_local** restricts the final pair test to locally correct pairs. A poor local readout alone cannot establish that the information has disappeared.
 3. If local accuracy holds up, try **wait_4x** after 16 updates. Recovery suggests slow propagation. **pulse_pair** quadruples just the diversion write where applicable. **rescale_pair** normalizes each residual once before diversion. Improvement without replaying B is evidence that the model can still use old information.
 4. **fresh_pair** moves the B report to immediately before diversion. **repeat_pair** adds a second copy there. Compare those with the original and with **erase_pair**, which clears only pending deliveries. Repetition can also hurt if the model treats reports as increments.
-5. Check **long_train** and **long_end** for improvement on longer paths. Compare **wild** on independently sampled DAGs without planted detours with **id_agreement** after relabeling junctions. A constant wrong answer can have perfect agreement. Check both scores.
+5. Use **quartet** from the separate crossings audit to test longer paths. Compare **wild** on independently sampled DAGs without planted detours with **id_agreement** after relabeling junctions. A constant wrong answer can have perfect agreement. Check both scores.
 
 Additional tests cover active and irrelevant changes, multiple changes, detours, departure changes, redundant observations and restoration. Noise, rescaling and queue erasure probe recovery on undisturbed routes. Confidence thresholds of 80%, 95% and 99% give simulated early-exit accuracy and mean loops with a final-step fallback. All loops are still executed.
 
