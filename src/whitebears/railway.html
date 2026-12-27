@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>White Bears · Signal desk</title>
+<style>
+*{box-sizing:border-box}body{--mint:#73ebca;--ink:#101e29;background:var(--ink);color:#eff4f8;font:15px system-ui;margin:0 auto;max-width:1050px;padding:4vw}
+h1{letter-spacing:-.04em;font-size:clamp(26px,4vw,42px);margin:.25em 0}small,label{font:13px monospace;color:var(--mint);letter-spacing:.08em}p{color:#b6c7d3;line-height:1.6}
+section{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:22px 0}article{background:#192e3d;border:1px solid #365060;border-radius:12px;padding:20px;min-width:0}
+h2{font-size:19px;margin:5px 0 12px}button,select{color:inherit;background:#203f50;border:1px solid #476378;border-radius:6px;padding:9px 12px;cursor:pointer;font:inherit}
+button:hover,button.now{background:var(--mint);color:var(--ink)}nav,footer{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+input{flex:1;accent-color:var(--mint);min-width:120px}strong{font:17px monospace;color:var(--mint)}b{display:inline-block;min-width:44px;padding:7px;text-align:center;border-radius:5px;background:#314e60}
+.track{font:14px monospace;line-height:3.5;color:#abc1cf}em{font-style:normal;color:#ffbc72}.bar{display:grid;grid-template-columns:44px auto 60px;align-items:center;font:13px monospace;margin:9px 0}
+i{height:9px;background:#0e1e29;border-radius:4px;overflow:hidden}u{display:block;height:100%;background:#8cb5f0}.bar span{text-align:right}
+@media(max-width:700px){section{grid-template-columns:1fr}article{padding:14px}}
+</style>
+<small>WHITE BEARS &nbsp; / &nbsp; RAILWAY</small>
+<h1>The switch nobody needed</h1>
+<p>One train, two histories. The first message changes an unused switch on the left and confirms its old setting on the right. Watch the same diversion take the train to different terminals.</p>
+<nav><label for="arm">MODEL</label><select id="arm"></select><button id="play">Play</button><input id="time" aria-label="Loop" type="range" min="1"><strong id="tick"></strong></nav>
+<section><article></article><article></article></section>
+<footer></footer>
+<p>The route follows the actual switches. Bars show the model's terminal probabilities after this loop. The two panels replay the first matched evaluation pair from the longest delay.</p>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+const data=JSON.parse(document.querySelector('#data').textContent);
+const arm=document.querySelector('#arm'), time=document.querySelector('#time'), play=document.querySelector('#play');
+for(const name of Object.keys(data))arm.add(new Option(name,name));
+const sample=data[arm.value][0], events=Object.keys(sample.events).map(Number).sort((a,b)=>a-b);
+time.max=sample.truth.length;time.value=sample.deadline;
+for(const [i,t] of events.entries()){
+  const btn=document.createElement('button');btn.dataset.loop=t+1;
+  btn.textContent=(t+1)+' · '+(i===0?'Report':i===events.length-1?'Restore':i===events.length-2?'Divert':'Distract');
+  btn.onclick=()=>{time.value=t+1;draw()};document.querySelector('footer').append(btn)
+}
+function draw(){
+ const t=Number(time.value)-1;
+ document.querySelector('#tick').textContent=(t+1)+' / '+time.max;
+ document.querySelectorAll('footer button').forEach(btn=>btn.classList.toggle('now',+btn.dataset.loop===t+1));
+ document.querySelectorAll('article').forEach((el,i)=>{
+    const d=data[arm.value][i], states=d.initial.slice(), prob=d.prob[t], actual=d.truth[t];
+    let pos=d.start, last='Initial switch settings';
+    for(const r of events)if(r<=t){
+        const [msg,start]=d.events[r];pos=start;
+        msg.forEach((v,j)=>{if(v>=0){last='Loop '+(r+1)+' · J'+j+' set to '+v;states[j]=v}})
+    }
+    const path=[];
+    while(pos<states.length){path.push('J'+pos);pos=d.edges[pos][states[pos]]}
+    const guess=prob.indexOf(Math.max(...prob));
+    const bars=prob.map((v,j)=>'<div class="bar">T'+j+'<i><u style="width:'+v*100+'%;background:'+(j===actual?'var(--mint)':'#8cb5f0')+'"></u></i><span>'+(v*100).toFixed(1)+'%</span></div>').join('');
+    el.innerHTML='<small>'+(i?'B / CONFIRMED':'A / CHANGED')+'</small><h2>'+last+'</h2><div class="track">'+path.map(s=>'<b>'+s+'</b>').join(' → ')+' → <strong>T'+actual+'</strong></div><p>Predicted <'+(guess===actual?'strong':'em')+'>T'+guess+'</'+(guess===actual?'strong':'em')+'> · Actual <strong>T'+actual+'</strong></p>'+bars
+ })
+}
+let timer;
+play.onclick=()=>{
+ if(timer){clearInterval(timer);timer=null;play.textContent='Play';return}
+ if(time.value===time.max)time.value=1;
+ play.textContent='Pause';draw();timer=setInterval(()=>{time.stepUp();draw();if(time.value===time.max)play.click()},220)
+};
+arm.onchange=draw;time.oninput=draw;draw()
+</script></html>
