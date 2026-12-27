@@ -1,0 +1,39 @@
+{
+  "device": "cuda",
+  "tasks": [
+    "late"
+  ],
+  "arms": [
+    "sync",
+    "clock",
+    "lag",
+    "heads",
+    "learned",
+    "shuffle",
+    "inject"
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "steps": 3000,
+  "batch": 64,
+  "eval_batch": 512,
+  "log_every": 250,
+  "loops": 8,
+  "depth": 64,
+  "width": 128,
+  "heads": 4,
+  "delay": 3,
+  "symbols": 8,
+  "hops": 3,
+  "lr": 0.0005,
+  "seal": true,
+  "teach_hops": false,
+  "save": true,
+  "torch": "2.11.0+cu128",
+  "hardware": "NVIDIA GeForce RTX 4060"
+}
