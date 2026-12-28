@@ -1,5 +1,7 @@
 # Can the answer still be read after the model gets it wrong?
 
+The [surprise instruction experiments](SURPRISE.md) test whether the recurrent block can combine retained information with a later cue.
+
 From the checkout with the original weights, run the following.
 
     uv run --no-sync python -m whitebears.collapse --device cuda
