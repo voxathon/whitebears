@@ -122,10 +122,10 @@ class Core(nn.Module):
             Layer(width) for _ in range(steps if arm == "untied" else 1)
         )
         self.options = 2 * (delay + 1) + 1 if arm == "dispatch" else delay + 1
-        if arm in ROUTE:
-            self.route = nn.Linear(width, heads * self.options)
         if arm in READ:
             self.box = Mailbox(width, heads, delay, causal)
+        if arm in ROUTE:
+            self.route = nn.Linear(width, heads * self.options)
         if arm == "damp":
             self.gate = nn.Linear(width, 1)
         if arm == "dispatch":

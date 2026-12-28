@@ -57,3 +57,11 @@ Blind removes useful branch hints. Predictable gives perfect hints. Serial force
 | dispatch | Exploratory hybrid with learned destination, suppression and state holding |
 
 Dispatch chooses one of self, neighbor or suppression per head. The neighbor is the other instruction of the same branch in the VM, or the next byte in text (no wrap). The hold gate preserves a residual for one tick while the mailbox continues advancing. This version computes all candidates densely even if suppressed or held. No hardware savings are assumed. The VM's issue port is the genuinely sparse resource.
+
+## Neural VM pilot
+
+The [neural policy](src/whitebears/dispatch_policy.py) sees public instruction features at each tick, including odds, remaining time, current readiness and the greedy priority heuristic. The observation includes live branch flags only once the event occurs. The training bank contains trajectories from the online planner, breaking ties by greedy priority. Forced actions carry no imitation loss. Validation feeds back the policy's own actions and scores exact outputs. Short episodes are padded to eight ticks, with no extra issue slots. Route statistics include padding and describe the neural computation. VM success only counts execution through the real deadline.
+
+[CPU results](runs/dispatch_cpu/vm.csv) and [same-program controls](runs/dispatch_cpu/controls.csv) use 256 held-out programs per regime, one realized branch draw per program. Seed 0, width 48, four heads, delay up to two, 400 AdamW steps at 0.001 and batch size 32 on 2,048 training programs. The hybrid donor is trained alongside shuffle. Donor trajectories are computed from separate batch rows. Receiver weights, observation projections and readouts start matched.
+
+Mixed success was 79.3% for greedy, 89.1% for the online teacher, 83.6% for sync, 84.0% for hybrid and 84.4% each for shuffle and receiver. Borrowing changed 34.3% of hybrid decisions with no net change in success. This is one seed. The policy learned to schedule better than greedy on this sample, with no evidence yet that learning delivery time helped.
