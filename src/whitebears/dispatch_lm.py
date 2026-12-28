@@ -12,7 +12,18 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .dispatch_core import READ, ROUTE, Core, Layer, Trace, borrow, route_stats
+from .dispatch_core import (
+    HOLD,
+    READ,
+    ROUTE,
+    SPATIAL,
+    Core,
+    Layer,
+    Trace,
+    borrow,
+    route_stats,
+    undelay,
+)
 from .dispatch_policy import stack_routes
 
 
@@ -127,10 +138,10 @@ def cost(m, length):
         work += 2 * d * h * core.options * r
     if core.arm in READ:
         entries = sum(min(i + 1, core.delay + 1) for i in range(r)) * (
-            2 if core.arm == "dispatch" else 1
+            2 if core.arm in SPATIAL else 1
         )
         work += 2 * d * d * r + (4 * d * d // h + 4 * d) * entries
-    if core.arm in ("dispatch", "damp"):
+    if core.arm in HOLD or core.arm == "damp":
         work += 2 * d * r
     return {
         "forward_flops_per_byte": work,
@@ -160,6 +171,10 @@ def evaluate(model, data, batches, donor=None):
         if routes is not None:
             schedules.append(routes)
             entry["immediate_bpb"] = model(batch, torch.zeros_like(routes))[
+                0
+            ] / math.log(2)
+        if model.core.arm == "dispatch":
+            entry["undelay_bpb"] = model(batch, undelay(routes, model.core.delay))[
                 0
             ] / math.log(2)
         if model.core.arm in ROUTE:

@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from . import dispatch_vm as vm
-from .dispatch_core import Core, Trace, borrow, route_stats
+from .dispatch_core import ROUTE, Core, Trace, borrow, route_stats, undelay
 
 STEPS = 8
 FEATURES = 21
@@ -174,7 +174,11 @@ def evaluate(model, programs, donor=None):
         row["immediate_success"] = rollout(model, programs, torch.zeros_like(routes))[
             0
         ]["success"]
-    if model.core.arm in ("hybrid", "delay", "dispatch"):
+    if model.core.arm == "dispatch":
+        row["undelay_success"] = rollout(
+            model, programs, undelay(routes, model.core.delay)
+        )[0]["success"]
+    if model.core.arm in ROUTE:
         row["borrow_success"] = rollout(model, programs, borrow(routes))[0]["success"]
     row["rms"] = float(trace.motion[-1][0])
     return row

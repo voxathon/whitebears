@@ -19,9 +19,14 @@ ARMS = (
     "hybrid",
     "shuffle",
     "dispatch",
+    "dispatch_now",
+    "shift",
+    "shift_hold",
 )
-READ = {"receiver", "hybrid", "shuffle", "dispatch"}
-ROUTE = {"delay", "hybrid", "dispatch"}
+SPATIAL = {"dispatch", "dispatch_now", "shift", "shift_hold"}
+HOLD = SPATIAL - {"shift"}
+READ = {"receiver", "hybrid", "shuffle"} | SPATIAL
+ROUTE = {"delay", "hybrid", "dispatch", "dispatch_now"}
 DELAYED = ROUTE | {"random", "shuffle"}
 
 
@@ -121,14 +126,14 @@ class Core(nn.Module):
         self.layers = nn.ModuleList(
             Layer(width) for _ in range(steps if arm == "untied" else 1)
         )
-        self.options = 2 * (delay + 1) + 1 if arm == "dispatch" else delay + 1
+        self.options = 2 * (delay + 1) + 1 if arm in SPATIAL else delay + 1
         if arm in READ:
             self.box = Mailbox(width, heads, delay, causal)
         if arm in ROUTE:
             self.route = nn.Linear(width, heads * self.options)
         if arm == "damp":
             self.gate = nn.Linear(width, 1)
-        if arm == "dispatch":
+        if arm in HOLD:
             self.hold = nn.Linear(width, 1)
 
     def choices(self, x, forced=None, generator=None):
@@ -139,7 +144,15 @@ class Core(nn.Module):
             ids = forced
         elif self.arm in ROUTE:
             scores = self.route(x).float().unflatten(-1, (self.heads, self.options))
+            if self.arm == "dispatch_now":
+                # Retain the same projections and initial hold gate as dispatch.
+                delayed = (
+                    torch.arange(self.options, device=x.device) % (self.delay + 1) != 0
+                )
+                scores = scores.masked_fill(delayed, -torch.inf)
             ids = scores.argmax(-1)
+        elif self.arm in {"shift", "shift_hold"}:
+            ids = torch.full(shape, self.delay + 1, dtype=torch.long, device=x.device)
         elif self.arm == "random":
             ids = torch.randint(
                 self.options, shape, device=x.device, generator=generator
@@ -166,7 +179,7 @@ class Core(nn.Module):
             ids, w = self.choices(x, forced, generator)
             trace.history = [(v, w), *trace.history[: self.delay]]
             if self.arm in READ:
-                v = self.box(x, trace.history, self.arm == "dispatch")
+                v = self.box(x, trace.history, self.arm in SPATIAL)
             else:
                 v = sum(
                     a * b[..., age, None].to(a.dtype)
@@ -177,7 +190,7 @@ class Core(nn.Module):
         updated = layer.finish(h, v)
         if self.arm == "damp":
             updated = h + self.gate(x).sigmoid() * (updated - h)
-        if self.arm == "dispatch":
+        if self.arm in HOLD:
             p = self.hold(x).sigmoid()
             keep = (p > 0.5).float()
             if self.training:
@@ -188,6 +201,11 @@ class Core(nn.Module):
             rms = lambda a: a.detach().float().square().mean().sqrt()
             trace.motion.append(torch.stack([rms(h), rms(updated - h)]))
         return updated
+
+
+def undelay(routes, delay):
+    """Keep each recorded destination and suppression, clear just the delay."""
+    return routes - routes % (delay + 1)
 
 
 def borrow(routes):

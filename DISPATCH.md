@@ -83,3 +83,9 @@ Mixed success was 79.3% for greedy, 89.1% for the online teacher, 83.6% for sync
 | dispatch | 3.4760 |
 
 The primary contrast is flat to slightly unfavorable. The exploratory dispatch model sent 72.5% of choices to the next position. Its loss rose to 3.7400 with borrowed decisions. For this arm forcing route zero (the historical immediate_bpb column) changes destination, suppression and timing together. Hard holds remain live. A fixed previous-byte connection might explain the whole improvement. Test that directly before attributing any gain to timing. This tiny, single-seed pilot motivated the extra controls below. It does not count towards the five-seed screen.
+
+## Exploratory spatial controls
+
+The first pilot suggested a cheaper explanation. All three additional arms use the same retrieval window. **shift** always delivers immediately to the neighbor. **shift_hold** adds a learned hard hold. **dispatch_now** has exactly the dispatch parameterization and initialization with delayed choices masked out during both training and evaluation. It learns destination, suppression and holding. The new undelay scores replay dispatch destinations and suppression with all latencies set to zero, letting residuals, holds and payloads respond. This intervention can reveal sensitivity. The retrained dispatch_now comparison measures whether timing helps after adaptation.
+
+For text, the neighbor receives the previous position's attention result, which can include the entire earlier prefix. For the VM the analogous fixed edge connects the two stages of a branch in both directions. There is no wrap at a text boundary. These are follow-ups to an exploratory result. The primary comparison and its decision rule stay unchanged.

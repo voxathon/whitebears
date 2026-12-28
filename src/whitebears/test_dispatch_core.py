@@ -69,3 +69,21 @@ def test_borrow_preserves_every_histogram():
     assert torch.equal(x[:, 0], y[:, 1])
     with pytest.raises(ValueError):
         borrow(x[:, :1])
+
+
+def test_spatial_controls():
+    from .dispatch_core import undelay
+
+    x = torch.randn(3, 7, 16)
+    torch.manual_seed(5)
+    a = Core(16, 2, 3, "dispatch")
+    torch.manual_seed(5)
+    b = Core(16, 2, 3, "dispatch_now")
+    b.load_state_dict(a.state_dict(), strict=True)
+    ids, weights = b.choices(x)
+    assert (ids % 3 == 0).all()
+    assert (weights[..., 1::3] == 0).all()
+    assert (weights[..., 2::3] == 0).all()
+    assert undelay(torch.arange(7), 2).tolist() == [0, 0, 0, 3, 3, 3, 6]
+    shift = Core(16, 2, 3, "shift")
+    assert (shift.choices(x)[0] == 3).all()
