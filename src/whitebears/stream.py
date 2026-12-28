@@ -20,9 +20,18 @@ from .stream_report import report
 from .stream_train import Shape, Trainer, digest, lanes
 
 PROFILES = {
-    "smoke": (Shape(16, 3, 4, 4, 3, 0.001), Audit(6, 6, 12, 8, 8, 4)),
-    "pilot": (Shape(64, 6, 16, 12, 400, 0.001), Audit(64, 64, 512, 2048, 256, 32)),
-    "screen": (Shape(384, 8, 64, 32, 2000, 0.0003), Audit()),
+    "smoke": (
+        Shape(16, 3, 4, 4, 3, 0.001, lifetime=8, rest=2),
+        Audit(6, 6, 12, 8, 8, 4),
+    ),
+    "pilot": (
+        Shape(64, 6, 16, 12, 400, 0.001, lifetime=512),
+        Audit(64, 256, 512, 2048, 256, 32),
+    ),
+    "screen": (
+        Shape(384, 8, 64, 32, 2000, 0.0003, lifetime=4096),
+        Audit(prefix=2048),
+    ),
 }
 
 
@@ -49,6 +58,8 @@ def arguments(argv):
         "width",
         "slots",
         "ticks",
+        "lifetime",
+        "rest",
         "chunk",
         "batch",
         "silence",
@@ -95,10 +106,15 @@ def arguments(argv):
         not math.isfinite(a.hours)
         or a.hours < 0
         or a.every < 1
-        or min(asdict(a.train).values()) <= 0
+        or min(v for k, v in asdict(a.train).items() if k not in ("lifetime", "rest"))
+        <= 0
+        or min(a.train.lifetime, a.train.rest) < 0
+        or 0 < a.train.lifetime < a.train.chunk
         or min(asdict(a.audit).values()) <= 0
     ):
-        p.error("positive sizes and nonnegative finite hours required")
+        p.error(
+            "positive sizes, nonnegative rest and finite hours, and lifetime 0 or >= chunk"
+        )
     if (
         min(a.train.slots, a.train.batch, a.audit.batch) < 2
         or a.train.width % 4

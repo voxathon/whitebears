@@ -50,6 +50,12 @@ def test_audit_readouts(arm):
             r for r in result["dynamics"] if r["arm"] == k and r["mode"] == "quiet"
         ]
         assert [r["tick"] for r in quiet] == [0, 1, 2, 4, 7]
+        age = [r for r in result["ages"] if r["arm"] == k]
+        assert [r["last_age"] for r in age] == [1, 2, 4, 8, 14]
+        whole = torch.nn.functional.cross_entropy(y.flatten(0, 1), x[:, 1:].flatten())
+        weights = [r["last_age"] - r["first_age"] + 1 for r in age]
+        total = sum(w * r["bpb"] for w, r in zip(weights, age, strict=True)) / 14
+        assert total == pytest.approx(float(whole.detach()) / math.log(2), abs=1e-5)
         assert quiet[0]["next_bpb"] == pytest.approx(
             float(torch.nn.functional.cross_entropy(y[:, 4], x[:, 5]).detach())
             / math.log(2),

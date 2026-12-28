@@ -73,6 +73,28 @@ def summary(tables):
                 )
 
 
+def grid(rows, column, value, picks):
+    """Seed means of value by arm, at the rows whose column is in picks."""
+    arms = sorted({r["arm"] for r in rows})
+    lines = ["| Arm | " + " | ".join(map(str, picks)) + " |"]
+    lines.append("|---|" + "---:|" * len(picks))
+    for arm in arms:
+        cells = []
+        for p in picks:
+            xs = [r[value] for r in rows if r["arm"] == arm and r[column] == p]
+            cells.append(f"{mean(xs):.4f}" if xs else "—")
+        lines.append(f"| {arm} | " + " | ".join(cells) + " |")
+    return lines
+
+
+def doubling(values):
+    values = sorted(set(values))
+    if len(values) <= 6:
+        return values
+    step = (len(values) - 1) / 5
+    return sorted({values[round(i * step)] for i in range(6)})
+
+
 def report(root, jobs):
     tables = defaultdict(list)
     done = 0
@@ -115,6 +137,47 @@ def report(root, jobs):
         lines.append(
             f"| {arm} | {len(rows)} | " + " | ".join(f"{x:.6g}" for x in values) + " |"
         )
+    paired = [
+        r for r in tables["paired"] if (r["arm"], r["control"]) == ("learned", "shuffle")
+    ]
+    if paired:
+        lines += [
+            "",
+            "## Learned minus shuffle, per seed",
+            "",
+            "Positive means learned timing did better. Shuffle runs the same kind of",
+            "delays, borrowed from a different text lane.",
+            "",
+            "| Seed | Text BPB | Prediction after silence | Resume after silence |",
+            "|---:|---:|---:|---:|",
+        ]
+        for r in sorted(paired, key=lambda r: r["seed"]):
+            lines.append(
+                f"| {r['seed']} | {r['bpb_gain']:+.4f} | {r['quiet_bpb_gain']:+.4f} "
+                f"| {r['resume_bpb_gain']:+.4f} |"
+            )
+    if tables.get("dynamics"):
+        quiet = [r for r in tables["dynamics"] if r["mode"] == "quiet"]
+        lines += [
+            "",
+            "## BPB on the next real byte after this many silent ticks",
+            "",
+            "Training gives two ticks per byte. Tick 0 is no silence at all.",
+            "",
+            *grid(quiet, "tick", "resume_bpb", doubling(r["tick"] for r in quiet)),
+        ]
+    if tables.get("ages"):
+        lines += [
+            "",
+            "## BPB by machine age, in bytes read since it started",
+            "",
+            *grid(
+                tables["ages"],
+                "last_age",
+                "bpb",
+                doubling(r["last_age"] for r in tables["ages"]),
+            ),
+        ]
     if failures:
         lines.extend(["", "## Excluded jobs", ""])
         lines.extend(f"- {r['job']} — {r['reason']}" for r in failures)

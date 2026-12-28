@@ -231,6 +231,37 @@ def generation(models, states, n, rows):
             )
 
 
+def ages(models, data, rows):
+    """Score every byte of each validation lane from a newborn machine onward."""
+    n = data.shape[1] - 1
+    states = {k: m.start(len(data)) for k, m in models.items()}
+    losses = defaultdict(list)
+    edges = checkpoints(n)[1:]
+    for i in range(n):
+        states = inject(models, states, common(models, data[:, i].long()))
+        for k, m in models.items():
+            target = data[:, i + 1].long()
+            nll = F.cross_entropy(m.logits(states[k].h[:, 0]), target, reduction="none")
+            losses[k].append(nll.mean())
+        if i + 1 in edges:
+            start = edges[edges.index(i + 1) - 1] if i + 1 > edges[0] else 0
+            for k in models:
+                s = states[k]
+                rank, _ = geometry(s.h)
+                centered = s.h - s.h.mean(1, keepdim=True)
+                rows["ages"].append(
+                    {
+                        "arm": k,
+                        "first_age": start + 1,
+                        "last_age": i + 1,
+                        "bpb": float(torch.stack(losses[k][start:]).mean() / LN2),
+                        "rank": rank,
+                        "slot_spread": float(centered.square().mean().sqrt()),
+                        "queue_rms": float(s.pending.square().mean().sqrt()),
+                    }
+                )
+
+
 @torch.inference_mode()
 def evaluate(models, data, cfg):
     """Independent held-out lanes. Score after warmup, then branch at a common cut."""
@@ -324,4 +355,5 @@ def evaluate(models, data, cfg):
         rows["scores"].append(row)
     forks(models, boundary, tail, cfg.fork, rows)
     generation(models, boundary, cfg.generate, rows)
+    ages(models, data, rows)
     return dict(rows)

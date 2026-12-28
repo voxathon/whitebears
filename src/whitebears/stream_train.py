@@ -23,6 +23,11 @@ class Shape:
     steps: int
     lr: float
     ticks: int = 2
+    # Mean bytes between resets of each lane's machine. 0 never resets, so a
+    # long run only ever trains its final weights on very old machines.
+    lifetime: int = 0
+    # Each window starts with 0..rest silent ticks, inside the graph. 0 never rests.
+    rest: int = 0
 
 
 def digest(pair):
@@ -85,29 +90,56 @@ class Trainer:
         )
         return self.data[:, start : start + length + 1].long(), offset == 0
 
+    def draws(self):
+        """Which lanes restart and how long every lane rests. Fixed by seed and step."""
+        g = torch.Generator().manual_seed(self.seed * 1_000_003 + self.step)
+        chance = self.cfg.chunk / self.cfg.lifetime if self.cfg.lifetime else 0.0
+        cut = torch.rand(self.cfg.batch, generator=g) < chance
+        rest = int(torch.randint(self.cfg.rest + 1, (), generator=g))
+        return cut.to(self.device), rest
+
     def update(self):
         batch, reset = self.window()
-        forced = None
+        cut, rest = self.draws()
+        forced = quiet = None
         stats = []
         for name, m in self.models.items():
             opt = self.opts[name]
             opt.zero_grad(set_to_none=True)
-            state = None if reset else self.states[name]
+            state = m.start(len(batch)) if reset else self.states[name]
+            if cut.any() and not reset:
+                cold = m.start(len(batch))
+                state = State(
+                    torch.where(cut[:, None, None], cold.h, state.h),
+                    torch.where(cut.view(-1, 1, 1, 1, 1), 0, state.pending),
+                )
             with torch.autocast(
                 self.device.type, dtype=torch.bfloat16, enabled=self.amp
             ):
+                # Silence before the next byte arrives. The first target is the
+                # byte the machine was waiting for, predicted after the pause.
+                routes = []
+                for t in range(rest):
+                    state, r = m.tick(state, None, None if quiet is None else quiet[t])
+                    routes.append(r)
                 pred, s, route = m(batch[:, :-1], state, forced)
-                loss = F.cross_entropy(pred.flatten(0, 1), batch[:, 1:].flatten())
+                text = F.cross_entropy(pred.flatten(0, 1), batch[:, 1:].flatten())
+                loss = text
+                if rest:
+                    wait = F.cross_entropy(m.logits(state.h[:, 0]), batch[:, 0])
+                    n = batch.shape[1] - 1
+                    loss = (n * text + wait) / (n + 1)
             self.states[name] = s.detach()
             if name == "learned" and "shuffle" in self.models:
                 forced = borrow(route)
+                quiet = [borrow(r) for r in routes]
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
             opt.step()
             stats.append(
                 torch.stack(
                     (
-                        loss.detach() / math.log(2),
+                        text.detach() / math.log(2),
                         norm,
                         s.h.detach().abs().amax(),
                         s.pending.detach().abs().amax(),

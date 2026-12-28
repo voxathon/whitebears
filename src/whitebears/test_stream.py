@@ -36,6 +36,7 @@ def test_one_command(tmp_path):
             "generation.csv",
             "forks.csv",
             "dynamics.csv",
+            "ages.csv",
             "training.csv",
             "paired.csv",
         }
