@@ -1,4 +1,4 @@
-"""Train with random cue times, then test much longer waits. See PATIENCE.md."""
+"""Teach waiting gradually with random cue times, then test much longer waits. See PATIENCE.md."""
 
 from __future__ import annotations
 
@@ -60,7 +60,13 @@ def answer(model, batch, wait, forced=None):
     return logits, (first.detach(), torch.stack(routes).detach())
 
 
-def train(cfg, max_wait, log):
+def longest(step, max_wait, warmup, ramp):
+    """Longest wait allowed at this step. Zero through warmup, then a linear climb."""
+    done = min(max(step - warmup, 0), ramp)
+    return -(-max_wait * done // ramp)
+
+
+def train(cfg, max_wait, warmup, ramp, log):
     """Shuffle trains beside a learned donor that waits equally long on every batch."""
     models = sw.build(cfg, cfg.policy)
     optimizers = {
@@ -74,7 +80,8 @@ def train(cfg, max_wait, log):
             "late", cfg.batch, cfg.symbols, 1, sw.gen(root, cfg.device), cfg.device
         )
         draw = sw.gen(root + 1_000_000_000, "cpu")
-        wait = int(torch.randint(max_wait + 1, (), generator=draw))
+        limit = longest(step, max_wait, warmup, ramp)
+        wait = int(torch.randint(limit + 1, (), generator=draw))
         forced, line = None, []
         for name, model in models.items():
             optimizers[name].zero_grad(set_to_none=True)
@@ -96,7 +103,7 @@ def train(cfg, max_wait, log):
                 acc = sw.accuracy(logits, batch.target)
                 line.append(f"{name} CE {value:.3f} acc {100 * acc:5.1f}")
         if line:
-            text = f"s{cfg.seed} step {step:5d} wait {wait:2d}  " + "  ".join(line)
+            text = f"s{cfg.seed} step {step:5d} wait {wait:2d}/{limit:<2d}  " + "  ".join(line)
             text += f"  {time.monotonic() - began:.0f}s"
             print(text, flush=True)
             print(text, file=log, flush=True)
@@ -267,7 +274,7 @@ def show(rows, max_wait, updates):
     for p in POLICIES:
         print(f"  {p:<8} {sum((p, s) in good for s in seeds[p])}/{len(seeds[p])} seeds")
 
-    def table(title, metric, edits=EDITS):
+    def table(title, metric, edits=EDITS, everyone=False):
         print(f"\n{title}")
         print(f"{'wait':<18}" + "".join(f"{w:>7}" for w in waits))
         for p in POLICIES:
@@ -277,7 +284,7 @@ def show(rows, max_wait, updates):
                     values = [
                         r[metric]
                         for r in rows
-                        if (r["policy"], r["seed"]) in good
+                        if (everyone or (r["policy"], r["seed"]) in good)
                         and (r["policy"], r["wait"], r["edit"]) == (p, w, e)
                         and r[metric] is not None
                     ]
@@ -286,13 +293,19 @@ def show(rows, max_wait, updates):
                     label = p if len(edits) == 1 else f"{p} {e}"
                     print(f"{label:<18}" + "".join(cells))
 
-    print("\nEverything below is a median over solved seeds, in percent.")
+    print("\nMedians over every seed, solved or not, in percent.")
+    table("Accuracy, own head", "accuracy", ("plain",), True)
+    table("Own head names either candidate, cue ignored or not", "picked", ("plain",), True)
+    table("Both candidates still decodable before the cue", "held", ("plain",), True)
+    table("Delays that borrowing changed", "moved", ("plain",), True)
+    if not good:
+        print("\nNo seed solved the training waits, so there is nothing to compare.")
+        return
+
+    print("\nEverything below is a median over solved seeds only.")
     table(f"OWN HEAD: all four cases right, {updates} updates after the cue", f"head_{updates}")
-    table("Own head names either candidate, cue ignored or not", "picked")
     table("Probe on the trained block: all four right", "probe_trained")
     table("Probe on a random block: all four right", "probe_random")
-    table("Both candidates still decodable before the cue", "held", ("plain",))
-    table("Delays that borrowing changed", "moved", ("plain",))
 
     score = {(r["policy"], r["seed"], r["wait"]): r for r in rows if r["edit"] == "plain"}
     both = sorted(s for s in seeds["learned"] if {("learned", s), ("shuffle", s)} <= good)
@@ -330,10 +343,12 @@ def write_report(out, manifest, rows):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, default=Path("runs/patience"))
+    p.add_argument("--out", type=Path, default=Path("runs/patience_ramp"))
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
-    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--steps", type=int, default=8000)
+    p.add_argument("--warmup", type=int, default=2000, help="steps with no wait")
+    p.add_argument("--ramp", type=int, default=3000, help="steps to reach the longest wait")
     p.add_argument("--width", type=int, default=128)
     p.add_argument("--train-wait", type=int, default=12, help="longest wait in training")
     p.add_argument("--waits", type=int, nargs="+", default=list(WAITS))
@@ -348,12 +363,16 @@ def main(argv=None):
         p.error("fit and test counts must be even and >=4")
     if args.train_wait < 0 or args.steps < 1 or min(args.seeds) < 0:
         p.error("train-wait and seeds must be nonnegative, steps positive")
+    if args.warmup < 0 or args.ramp < 1 or args.warmup + args.ramp > args.steps:
+        p.error("need warmup >=0, ramp >=1, and warmup + ramp no longer than steps")
     if torch.device(args.device).type == "cpu":
         torch.set_num_threads(1)
     recipe = {
         "steps": args.steps,
         "width": args.width,
         "train_wait": args.train_wait,
+        "warmup": args.warmup,
+        "ramp": args.ramp,
         "device": args.device,
         "code": night.fingerprint(),
     }
@@ -397,7 +416,7 @@ def main(argv=None):
                         m.load_state_dict(saved[k])
                 else:
                     with (folder / "train.txt").open("w", encoding="utf-8") as log:
-                        models = train(cfg, args.train_wait, log)
+                        models = train(cfg, args.train_wait, args.warmup, args.ramp, log)
                     night.atomic(
                         weights,
                         lambda path, models=models: torch.save(

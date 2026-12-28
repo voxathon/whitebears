@@ -71,9 +71,18 @@ def test_evaluation_agrees_with_training_path():
     torch.testing.assert_close(model.read(model.norm(after[4][row])), logits)
 
 
+def test_ramp():
+    waits = [p.longest(s, 12, 2000, 3000) for s in range(1, 8001)]
+    assert set(waits[:2000]) == {0}
+    assert waits[2000] == 1
+    assert waits == sorted(waits)
+    assert waits[4999] == waits[-1] == 12 and waits[4500] < 12
+    assert not any(p.longest(s, 0, 0, 1) for s in range(1, 9))
+
+
 def test_cli_resumes(tmp_path):
     out = tmp_path / "out"
-    args = f"--device cpu --steps 2 --width 16 --train-wait 2 --waits 0 2 6 --seeds 0 --fit 32 --test 16 --out {out}"
+    args = f"--device cpu --steps 3 --warmup 1 --ramp 1 --width 16 --train-wait 2 --waits 0 2 6 --seeds 0 --fit 32 --test 16 --out {out}"
     p.main(args.split())
     first = (out / "scores.csv").read_bytes()
     stamp = (out / "shuffle-s0" / "weights.pt").stat().st_mtime_ns
