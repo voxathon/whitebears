@@ -76,6 +76,27 @@ def posterior(x, y, k, refresh=0.0, innovation=0.0, return_prior=False):
     return torch.stack(probs, 1)
 
 
+def window_only(x, k, refresh, innovation):
+    """Marginalize all earlier histories, conditioning on window and position."""
+    n = x.size(-1)
+    if n > 10:
+        raise ValueError("window marginal limited to ten bits")
+    windows = 2**n
+    powers = 2 ** torch.arange(n - 1, -1, -1)
+    patterns = (torch.arange(windows)[:, None] // powers) % 2
+    masks = torch.tensor(list(combinations(range(n), k)))
+    emit = (patterns[:, masks].sum(-1) % 2).double() * (1 - innovation) + innovation / 2
+    joint = torch.ones_like(emit) / emit.numel()
+    result = []
+    for indices in (x.long() @ powers).unbind(1):
+        ones = joint * emit
+        result.append((ones.sum(1) / joint.sum(1))[indices])
+        # Drop oldest bit, sum over its two values, append generated bit.
+        joint = torch.stack([joint - ones, ones], 1).reshape(2, windows, -1).sum(0)
+        joint = (1 - refresh) * joint + refresh * joint.mean(1, keepdim=True)
+    return torch.stack(result, 1)
+
+
 class Parity(StreamLM):
     def __init__(self, arm, n, width, slots):
         # Match the prompt projection across arms despite controller initialization.
@@ -131,6 +152,10 @@ def evaluate(model, args, fixed, device):
             ) + prior_loss.mean(0)
         else:
             p = y.float()
+        if args.task == "rolling" and args.n <= 10:
+            q = window_only(x, args.k, args.refresh, args.innovation)
+            local_loss = -torch.where(y.bool(), q, 1 - q).log2()
+            totals["window_bits"] = totals.get("window_bits", 0) + local_loss.mean(0)
         oracle = -torch.where(y.bool(), p, 1 - p).log2()
         x, y = x.to(device), y.to(device)
         state, logits = model.history(x, y)
@@ -183,6 +208,8 @@ def evaluate(model, args, fixed, device):
         result["uniform_rule_bits"] = (
             totals.pop("uniform_rule_bits") / args.batches
         ).tolist()
+    if "window_bits" in totals:
+        result["window_bits"] = (totals.pop("window_bits") / args.batches).tolist()
     result["curve"] = {
         str(t): {k: v.item() / args.batches for k, v in row.items()}
         for t, row in totals.items()
@@ -224,7 +251,7 @@ def run(args):
     return result
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--task", choices=["fixed", "document", "rolling"], default="fixed")
     p.add_argument(
@@ -248,7 +275,7 @@ def main():
         "seed": 0,
     }.items():
         p.add_argument("--" + name, type=int, default=default)
-    a = p.parse_args()
+    a = p.parse_args(argv)
     if not (
         1 <= a.k <= a.n
         and a.length >= 2

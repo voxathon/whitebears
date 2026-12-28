@@ -64,3 +64,17 @@ def test_mixture_update():
     x = torch.tensor([[[1.0, 0.0], [1.0, 0.0]]])
     p = posterior(x, torch.tensor([[1, 0]]), 1, 0.5, 0.2)
     torch.testing.assert_close(p, torch.tensor([[0.5, 0.66]]))
+
+
+def test_window_marginal():
+    from .stream_parity import window_only
+
+    # With two bits and one fixed tap, a window of 01 can only come
+    # from copying the oldest bit of 10. The next output must be zero.
+    x = torch.tensor([[[1.0, 0.0], [0.0, 1.0]]])
+    torch.testing.assert_close(
+        window_only(x, 1, 0.0, 0.0), torch.tensor([[0.5, 0.0]], dtype=torch.float64)
+    )
+    torch.testing.assert_close(
+        window_only(x, 1, 1.0, 0.0), torch.tensor([[0.5, 0.5]], dtype=torch.float64)
+    )
