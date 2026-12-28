@@ -1,0 +1,102 @@
+{
+  "0": {
+    "train": {
+      "width": 64,
+      "slots": 6,
+      "batch": 16,
+      "chunk": 12,
+      "steps": 400,
+      "lr": 0.001,
+      "ticks": 2,
+      "lifetime": 512,
+      "rest": 0
+    },
+    "audit": {
+      "batch": 64,
+      "prefix": 256,
+      "length": 512,
+      "silence": 2048,
+      "generate": 256,
+      "fork": 32
+    },
+    "seeds": [
+      0
+    ],
+    "arms": [
+      "shuffle",
+      "sync",
+      "lag",
+      "learned"
+    ],
+    "device": "cpu",
+    "gpu": null,
+    "bf16": false,
+    "torch": "2.16.0+cpu",
+    "python": "3.12.16",
+    "corpus": "stdlib",
+    "sha256": [
+      "adba69eb9785ff0b8170b396767cbd241a5044a6a85fd938e55d5235304f942c",
+      "4ea69643e8bba6b9daab1f65cac925b4fe2c3a921ce98dcb7f997410cbf9dc55"
+    ],
+    "bytes": [
+      825286,
+      72581
+    ],
+    "code": {
+      "stream_lm": "8ff3d8a50c162452c21776dee26dae9517b875b402351de0cef2871dce6c326d",
+      "stream_train": "72c746c031b360f1296d00e6686be4c76cf29e69432d35a61357a395d982698d",
+      "stream_audit": "befdd7d167d3f0b9c87bbb440c2e2a87fe8c4beeaadb3c3cc2d8e4b76f7b0771",
+      "dispatch_lm": "5939de0548967432e662429f793a275537c1c20d9ad13c117897f9e258e72df3"
+    }
+  },
+  "64": {
+    "train": {
+      "width": 64,
+      "slots": 6,
+      "batch": 16,
+      "chunk": 12,
+      "steps": 400,
+      "lr": 0.001,
+      "ticks": 2,
+      "lifetime": 512,
+      "rest": 64
+    },
+    "audit": {
+      "batch": 64,
+      "prefix": 256,
+      "length": 512,
+      "silence": 2048,
+      "generate": 256,
+      "fork": 32
+    },
+    "seeds": [
+      0
+    ],
+    "arms": [
+      "shuffle",
+      "sync",
+      "lag",
+      "learned"
+    ],
+    "device": "cpu",
+    "gpu": null,
+    "bf16": false,
+    "torch": "2.16.0+cpu",
+    "python": "3.12.16",
+    "corpus": "stdlib",
+    "sha256": [
+      "adba69eb9785ff0b8170b396767cbd241a5044a6a85fd938e55d5235304f942c",
+      "4ea69643e8bba6b9daab1f65cac925b4fe2c3a921ce98dcb7f997410cbf9dc55"
+    ],
+    "bytes": [
+      825286,
+      72581
+    ],
+    "code": {
+      "stream_lm": "8ff3d8a50c162452c21776dee26dae9517b875b402351de0cef2871dce6c326d",
+      "stream_train": "72c746c031b360f1296d00e6686be4c76cf29e69432d35a61357a395d982698d",
+      "stream_audit": "befdd7d167d3f0b9c87bbb440c2e2a87fe8c4beeaadb3c3cc2d8e4b76f7b0771",
+      "dispatch_lm": "5939de0548967432e662429f793a275537c1c20d9ad13c117897f9e258e72df3"
+    }
+  }
+}

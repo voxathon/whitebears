@@ -2,7 +2,7 @@
 
 **Question:** a small tied transformer reads text one byte at a time and keeps its whole working state from byte to byte, including attention results that are still on their way. What happens when it gets far more time to run than training gave it? And does learning *when* those results arrive help?
 
-**Status:** gippity wrote the model, training, audit and tools. Claude added machine resets, optional silent training, the age curve, report tables and this file. Everything compiles and passes lint. None of it has been run yet.
+**Status** — The original [five-seed CPU pilot](runs/stream_cpu/README.md) used no extra pauses and no random resets. The [matched training comparison](runs/stream_rest_cpu/README.md) below uses the revised code with resets and the age curve. Both use real docstring text. The full CUDA screen is separate.
 
 ## Run it
 
@@ -36,10 +36,10 @@ Each of the 4 attention heads can deliver its result immediately or 1, 2 or 4 ti
 
 Learned and fixed always keep one head at delay 4. So 62.5% of their messages cross a byte boundary by design, whatever the router learns.
 
-## What changed from gippity's version
+## Training and evaluation changes
 
 * **Resets.** Training cuts WikiText into 64 lanes of about 170 KB each, and 2,000 steps never reach the end of one. So the machine was never reset, and the trained model only ever saw machines tens of thousands of bytes old. All tests then ran on a 64-byte-old machine that the model last saw at step 2. Now each lane restarts at random, every 4,096 bytes on average (`--lifetime`, 0 for the old behavior). Tests now start from a machine that has read 2,048 bytes.
-* **Practice at silence (optional).** With `--rest N`, every training window starts with 0 to N silent ticks before the next byte arrives. The model learns to predict that byte after the pause, with gradients through the silence. Shuffle borrows learned's silent decisions too. The default is 0, so silence is never trained.
+* **Practice at silence (optional).** With `--rest N`, every training window starts with 0 to N silent ticks before the next byte arrives. The model learns to predict that byte after the pause, with gradients through the silence. Shuffle borrows learned's silent decisions too. The screen defaults to 0. This changes both the tick budget and the loss. The machine repeats a target it also saw at the end of the previous chunk, except at a lane start.
 * **Age curve.** Each validation lane is read from a newborn machine to the end, about 12 KB, scoring every byte by machine age.
 
 ## What it measures
@@ -61,9 +61,9 @@ Learned and fixed always keep one head at delay 4. So 62.5% of their messages cr
 
 Check text BPB first. If learned is clearly worse than sync on plain text, there is no timing benefit to explain.
 
-* **Learned minus shuffle.** Positive is good for learned timing. On one seed, treat a gap of a few thousandths of a bit as noise.
-* **BPB after silence.** If `resume_bpb` rises steeply, extra running time damages the machine. If it stays flat, the machine survives long silence. Compare where the arms start to diverge.
-* **Age curve.** High BPB at small ages is a newborn machine without context. If BPB rises again at large ages, the machine degrades with age.
+* **Shuffle BPB minus learned BPB.** Positive is good for learned timing. On one seed, treat a gap of a few thousandths of a bit as noise.
+* **BPB after silence.** If `resume_bpb` rises steeply, extra running time damages the machine. A flat curve can also mean the model recovers from the new byte alone. Check whether swapping histories still costs BPB. Compare where the arms start to diverge.
+* **Age curve.** High BPB at small ages is a newborn machine without context. Each age bin uses different text, so an increase can also reflect harder examples.
 
 Treat seeds as the replicates. Compare one seed only with matched arms on the same seed.
 
@@ -72,4 +72,4 @@ Treat seeds as the replicates. Compare one seed only with matched arms on the sa
     uv run --no-sync python -m whitebears.stream_fork --run runs/stream_s0 --device cuda --ticks 512
     uv run --no-sync python -m whitebears.stream_sample --run runs/stream_s0 --prompt "The " --pause 100 --bytes 300
 
-`stream_fork` runs a longer silence on unused validation text, comparing live, erased-once, borrowed and immediate versions. It also checks whether the machines across lanes have collapsed into a couple of shared states. `stream_sample` writes text from a prompt after an optional silent pause. It can save the machine mid-generation and resume it exactly later.
+`stream_fork` runs a longer silence on validation windows outside the main silence and text comparison (the age curve reads the whole lane), comparing live, erased-once, borrowed and immediate versions. It also checks whether the machines across lanes have collapsed into a couple of shared states. `stream_sample` writes text from a prompt after an optional silent pause. It can save the machine mid-generation and resume it exactly later.
