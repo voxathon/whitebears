@@ -1,0 +1,9 @@
+{
+  "steps": 8000,
+  "width": 128,
+  "train_wait": 12,
+  "warmup": 2000,
+  "ramp": 3000,
+  "device": "cuda",
+  "code": "90827ecde7948f19b1ea42f787026b28c6bbdf26ea6abc4bfab381d12dbd1865"
+}
