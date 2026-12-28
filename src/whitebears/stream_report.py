@@ -143,7 +143,7 @@ def report(root, jobs):
     if paired:
         lines += [
             "",
-            "## Learned minus shuffle, per seed",
+            "## Shuffle BPB minus learned BPB, per seed",
             "",
             "Positive means learned timing did better. Shuffle runs the same kind of",
             "delays, borrowed from a different text lane.",
@@ -158,18 +158,32 @@ def report(root, jobs):
             )
     if tables.get("dynamics"):
         quiet = [r for r in tables["dynamics"] if r["mode"] == "quiet"]
+        picks = doubling(r["tick"] for r in quiet)
         lines += [
             "",
-            "## BPB on the next real byte after this many silent ticks",
+            "## Silent ticks before the next byte arrives",
             "",
-            "Training gives two ticks per byte. Tick 0 is no silence at all.",
+            "Tick 0 means no extra silence. The first table scores the byte the model is waiting for.",
             "",
-            *grid(quiet, "tick", "resume_bpb", doubling(r["tick"] for r in quiet)),
+            *grid(quiet, "tick", "next_bpb", picks),
+            "",
+            "### Resume BPB after reading that byte",
+            "",
+            *grid(quiet, "tick", "resume_bpb", picks),
+            "",
+            "### Cost of swapping histories at resumption, BPB",
+            "",
+            "Positive means the model predicted better with its own history.",
+            "Both forks receive the same first byte after the pause.",
+            "",
+            *grid(quiet, "tick", "prior_cost_bpb", picks),
         ]
     if tables.get("ages"):
         lines += [
             "",
             "## BPB by machine age, in bytes read since it started",
+            "",
+            "Columns show the last age of each selected bin. Different bins score different bytes.",
             "",
             *grid(
                 tables["ages"],

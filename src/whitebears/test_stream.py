@@ -29,6 +29,10 @@ def test_one_command(tmp_path):
     s.main(args)
     with ZipFile(root / "stream.zip") as z:
         assert z.testzip() is None
+        report = z.read("report.md").decode()
+        assert "Shuffle BPB minus learned BPB" in report
+        assert "Cost of swapping histories" in report
+        assert "Resume BPB after reading" in report
         assert set(z.namelist()) == {
             "manifest.json",
             "report.md",
