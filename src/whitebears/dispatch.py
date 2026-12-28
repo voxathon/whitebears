@@ -151,6 +151,33 @@ def signature(a, data):
     return config
 
 
+# Exact previous dispatch.py bytes on LF and CRLF checkouts. This migration
+# changes reporting and failure handling only. Keep the original manifest.
+LEGACY_RUNNERS = {
+    "d66cf6704a3346c3a62fa9b16cfa8cd3ecd97141086708afb14d91b8c0379955",
+    "184aa2c5e3f2b29e448d4c06ef11d42bed352cd1141ab1bacb0142b35c6d93b5",
+}
+
+
+def compatible(root, config):
+    original = io.read(root / "manifest.json")
+    resume = root / "resume.json"
+    if original == config:
+        return not resume.exists() or io.read(resume) == config
+    if original.get("code", {}).get("dispatch") not in LEGACY_RUNNERS:
+        return False
+    original["code"]["dispatch"] = config["code"]["dispatch"]
+    if original != config:
+        return False
+    if resume.exists():
+        return io.read(resume) == config
+    io.save_json(resume, config)
+    print(
+        "Resuming original Dispatch run with numerical failure reporting.", flush=True
+    )
+    return True
+
+
 def prepare(a):
     data = None
     if "lm" in a.tasks:
@@ -165,7 +192,7 @@ def prepare(a):
     config = signature(a, data)
     path = a.out / "manifest.json"
     if path.exists():
-        if io.read(path) != config:
+        if not compatible(a.out, config):
             raise ValueError(
                 "Run configuration, source or corpus changed. Choose a fresh --out."
             )
@@ -221,6 +248,10 @@ def latency(model, donor, batch, device, repeats):
     return 1000 * (time.monotonic() - start) / repeats
 
 
+class NumericalFailure(FloatingPointError):
+    """The job cannot be scored. Leave the last good checkpoint alone."""
+
+
 def run(a, key, spec, data, banks, deadline):
     task, seed, arm = spec
     device = a.device
@@ -259,16 +290,23 @@ def run(a, key, spec, data, banks, deadline):
         del state
     sync(device)
     start = time.monotonic()
+    pending = []
     for i in range(last + 1, steps + 1):
         stats = train.step(
             models, opts, sample(i), device, 8000000 + seed * 10000000 + i, a.bf16
         )
+        # Check every update without a host-device synchronization per step.
+        pending.append(stats.detach())
         if i % a.every and i < steps and time.monotonic() < deadline:
             continue
-        if not torch.isfinite(stats).all():
-            raise FloatingPointError(
-                f"Non-finite loss or gradient in {key} at step {i}"
-            )
+        finite = torch.isfinite(torch.stack(pending))
+        if not finite.all():
+            offset, index, column = (~finite).nonzero()[0].tolist()
+            step = i - len(pending) + 1 + offset
+            metric = ("loss", "gradient norm")[column]
+            name = list(models)[index]
+            raise NumericalFailure(f"{name} had non-finite {metric} at step {step}")
+        pending.clear()
         elapsed += time.monotonic() - start
         if device == "cuda":
             peak = max(peak, torch.cuda.max_memory_allocated())
@@ -334,6 +372,12 @@ def run(a, key, spec, data, banks, deadline):
             rows[-1]["bpb"] if task == "lm" else rows[-len(banks)]["success"],
             flush=True,
         )
+    for row in rows:
+        for metric, value in row.items():
+            if isinstance(value, float) and not math.isfinite(value):
+                raise NumericalFailure(
+                    f"{row['arm']} had non-finite {metric} on {row['world']} at evaluation"
+                )
     io.save_json(folder / "done.json", {"scores": rows, "curve": curve})
     if not a.keep:
         path.unlink(missing_ok=True)
@@ -352,21 +396,30 @@ def main(argv=None):
         config, text, banks = prepare(a)
         done = report(a.out, jobs, config)
         teacher = None
-        for key, spec in jobs.items():
-            if (a.out / key / "done.json").exists():
+        failed = sum((a.out / k / "failed.json").is_file() for k in jobs)
+        for number, (key, spec) in enumerate(jobs.items(), 1):
+            failure = a.out / key / "failed.json"
+            if (a.out / key / "done.json").exists() or failure.exists():
                 continue
             if time.monotonic() >= deadline:
                 break
-            print(f"[{done + 1}/{len(jobs)}] {key}", flush=True)
+            print(f"[{number}/{len(jobs)}] {key}", flush=True)
             if spec[0] == "vm" and teacher is None:
                 teacher = vm_data(a)
-            if not run(
-                a, key, spec, text if spec[0] == "lm" else teacher, banks, deadline
-            ):
-                break
+            try:
+                if not run(
+                    a, key, spec, text if spec[0] == "lm" else teacher, banks, deadline
+                ):
+                    break
+            except NumericalFailure as exc:
+                io.save_json(failure, {"job": key, "reason": str(exc)})
+                failed += 1
+                print(f"FAILED {key} - {exc}. Continuing.", flush=True)
             done = report(a.out, jobs, config)
         print(f"{done}/{len(jobs)} scored", a.out / "dispatch.zip")
-        if done < len(jobs):
+        if failed:
+            print(f"{failed} numerical failures recorded in failures.csv")
+        if done + failed < len(jobs):
             print("Time budget reached. Repeat the command to resume.")
 
 

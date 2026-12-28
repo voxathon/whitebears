@@ -73,6 +73,11 @@ def report(root, jobs, config):
         for j in jobs
         if (root / j / "done.json").is_file()
     ]
+    failures = [
+        io.read(root / j / "failed.json")
+        for j in jobs
+        if (root / j / "failed.json").is_file()
+    ]
     rows = [r for result in results for r in result["scores"]]
     pairs = contrasts(rows)
     progress = [r for result in results for r in result["curve"]]
@@ -90,6 +95,12 @@ def report(root, jobs, config):
         ),
         "",
     ]
+    if failures:
+        lines.extend(["## Numerical failures", ""])
+        lines.extend(f"- {f['job']} — {f['reason']}" for f in failures)
+        lines.extend(
+            ["", "These jobs are excluded from all scores and comparisons.", ""]
+        )
     for task in config["tasks"]:
         lines.extend(
             [
@@ -132,6 +143,8 @@ def report(root, jobs, config):
         "paired.csv": io.encode_table(pairs),
         "training.csv": io.encode_table(progress),
     }
+    if failures:
+        files["failures.csv"] = io.encode_table(failures)
     if (root / "controls.json").exists():
         files["controls.csv"] = io.encode_table(io.read(root / "controls.json"))
     for name, content in files.items():
@@ -144,6 +157,8 @@ def report(root, jobs, config):
 
     def pack(tmp):
         with ZipFile(tmp, "w", ZIP_DEFLATED) as z:
+            if (root / "resume.json").is_file():
+                z.write(root / "resume.json", "resume.json")
             for name in ["manifest.json", *files]:
                 z.write(root / name, name)
 

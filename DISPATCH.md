@@ -12,6 +12,10 @@ The default screen trains all thirteen arms on each of five seeds for both tasks
 
 Repeat the same command to resume. Add --hours 8 for a soft per-invocation time limit. The runner saves optimizer and model states every 200 steps, before scoring, and on reaching the time budget during training. A hard interruption can lose the current interval. Data preparation and evaluation may run over budget. --every 50 shortens the interval. --awake requests Windows system wakefulness while running. Final weights are removed after atomic score writes unless --keep was supplied at the start. The latter can require many GB. Use a fresh --out for changed profiles, tasks, seeds, arms, training sources, data or precision.
 
+If the original runner stopped on a non-finite value, update the branch and repeat the original command with the original output directory. The runner accepts the original LF or CRLF runner hash only when all other settings and source fingerprints still match. It keeps manifest.json, adds resume.json, skips scored jobs and resumes the interrupted job from the last checkpoint.
+
+At each checkpoint the runner checks the loss and gradient norm of every step since the previous checkpoint. A non-finite measurement or evaluation score marks the job in failed.json and preserves its previous checkpoint. The remaining jobs continue. A failed paired job contributes neither member to scores or contrasts. The report and dispatch.zip list failures separately in failures.csv. Later invocations skip jobs with failed.json. For a diagnostic rerun use a separate --out. Other exceptions still stop the runner.
+
     uv run --no-sync python -m whitebears.dispatch --profile smoke --device cpu
     uv run --no-sync python -m whitebears.dispatch --profile pilot --device cpu --tasks lm --seeds 0 1 2 3 4 --arms hybrid dispatch dispatch_now shift shift_hold --out runs/spatial_pilot
     uv run --no-sync python -m whitebears.dispatch --tasks vm --device cuda --out runs/dispatch_vm

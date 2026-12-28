@@ -99,3 +99,106 @@ def test_end_to_end(tmp_path):
     path.write_bytes(bytes(range(255)) * 8)
     with pytest.raises(ValueError, match="changed"):
         d.main(args)
+
+
+@pytest.mark.parametrize("old", sorted(d.LEGACY_RUNNERS))
+def test_recover_old_run(tmp_path, monkeypatch, old):
+    path = tmp_path / "text"
+    path.write_bytes(bytes(range(256)) * 8)
+    root = tmp_path / "out"
+    root.mkdir()
+    args = [
+        "--profile",
+        "smoke",
+        "--device",
+        "cpu",
+        "--tasks",
+        "lm",
+        "--arms",
+        "direct",
+        "dispatch",
+        "sync",
+        "--text",
+        str(path),
+        "--out",
+        str(root),
+        "--every",
+        "1",
+    ]
+    a = d.arguments(args)
+    config, data, banks = d.prepare(a)
+    config["code"]["dispatch"] = old
+    io.save_json(root / "manifest.json", config)
+    # A scored predecessor and an interrupted job which will fail on resume.
+    jobs = d.plan(a)
+    key = "lm-0-dispatch"
+    first = "lm-0-direct"
+    assert d.run(a, first, jobs[first], data, banks, math.inf)
+    assert not d.run(a, key, jobs[key], data, banks, 0)
+    checkpoint = root / key / "state.pt"
+    saved = checkpoint.read_bytes()
+    calls = []
+    step = d.train.step
+
+    def inject(models, *args):
+        calls.extend(models)
+        stats = step(models, *args)
+        if "dispatch" in models:
+            stats[0, 1] = math.inf
+        return stats
+
+    monkeypatch.setattr(d.train, "step", inject)
+    d.main(args)
+    assert calls == ["dispatch", "sync", "sync"]
+    assert io.read(root / "manifest.json") == config
+    assert checkpoint.read_bytes() == saved
+    assert not (root / key / "done.json").exists()
+    assert (root / "lm-0-sync" / "done.json").exists()
+    with ZipFile(root / "dispatch.zip") as z:
+        assert b"gradient norm at step 2" in z.read("failures.csv")
+        assert b"lm-0-dispatch" in z.read("report.md")
+        assert b"lm-0-dispatch" not in z.read("scores.csv")
+        assert "resume.json" in z.namelist()
+    d.main(args)
+    assert len(calls) == 3
+    config["code"]["dispatch_core"] = "changed"
+    io.save_json(root / "manifest.json", config)
+    with pytest.raises(ValueError, match="changed"):
+        d.main(args)
+
+
+def test_between_checkpoints_and_evaluation(tmp_path, monkeypatch):
+    path = tmp_path / "text"
+    path.write_bytes(bytes(range(256)) * 8)
+    root = tmp_path / "out"
+    args = [
+        "--profile",
+        "smoke",
+        "--device",
+        "cpu",
+        "--tasks",
+        "lm",
+        "--arms",
+        "shuffle",
+        "sync",
+        "--text",
+        str(path),
+        "--out",
+        str(root),
+    ]
+    step = d.train.step
+
+    def inject(models, *args):
+        stats = step(models, *args)
+        if "shuffle" in models and args[3] == 8000001:
+            stats[1, 0] = math.nan
+        return stats
+
+    monkeypatch.setattr(d.train, "step", inject)
+    monkeypatch.setattr(lm, "evaluate", lambda *args: {"bpb": math.nan})
+    d.main(args)
+    failures = (root / "failures.csv").read_text()
+    assert "shuffle had non-finite loss at step 1" in failures
+    assert "sync had non-finite bpb" in failures
+    assert not list(root.glob("*/done.json"))
+    assert not (root / "lm-0-shuffle" / "state.pt").exists()
