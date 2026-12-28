@@ -1,0 +1,54 @@
+{
+  "train": {
+    "width": 64,
+    "slots": 6,
+    "batch": 16,
+    "chunk": 12,
+    "steps": 400,
+    "lr": 0.001,
+    "ticks": 2
+  },
+  "audit": {
+    "batch": 64,
+    "prefix": 64,
+    "length": 512,
+    "silence": 2048,
+    "generate": 256,
+    "fork": 32
+  },
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "arms": [
+    "sync",
+    "fixed",
+    "learned",
+    "shuffle",
+    "lag",
+    "free"
+  ],
+  "device": "cpu",
+  "gpu": null,
+  "bf16": false,
+  "torch": "2.16.0+cpu",
+  "python": "3.12.16",
+  "corpus": "stdlib",
+  "sha256": [
+    "adba69eb9785ff0b8170b396767cbd241a5044a6a85fd938e55d5235304f942c",
+    "4ea69643e8bba6b9daab1f65cac925b4fe2c3a921ce98dcb7f997410cbf9dc55"
+  ],
+  "bytes": [
+    825286,
+    72581
+  ],
+  "code": {
+    "stream_lm": "8ff3d8a50c162452c21776dee26dae9517b875b402351de0cef2871dce6c326d",
+    "stream_train": "eefbb3e93888ae34209fba850c72c4ee364536b56fb3914ea2b631b5fd0dd1b8",
+    "stream_audit": "eec59220132fdd0c80b8cefcf77395630f875363c11db069895833ab9131c235",
+    "dispatch_lm": "5939de0548967432e662429f793a275537c1c20d9ad13c117897f9e258e72df3"
+  }
+}
