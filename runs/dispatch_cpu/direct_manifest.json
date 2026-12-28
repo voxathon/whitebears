@@ -1,0 +1,50 @@
+{
+  "profile": "pilot",
+  "device": "cpu",
+  "bf16": false,
+  "tasks": [
+    "lm"
+  ],
+  "arms": [
+    "direct",
+    "sync"
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "keep": false,
+  "sizes": {
+    "lm": [
+      64,
+      4,
+      300,
+      8,
+      64,
+      16
+    ]
+  },
+  "python": "3.12.16",
+  "torch": "2.16.0+cpu",
+  "gpu": null,
+  "code": {
+    "dispatch": "d66cf6704a3346c3a62fa9b16cfa8cd3ecd97141086708afb14d91b8c0379955",
+    "dispatch_core": "931646b7fa4f6de0d9ed261c8f7ea4d95ec356575ab80251d0ad37fe25e71d93",
+    "dispatch_lm": "5939de0548967432e662429f793a275537c1c20d9ad13c117897f9e258e72df3",
+    "dispatch_policy": "453c7e072161f84a07906a19264b939312d0f514e260a000a8aba131a47f7f27",
+    "dispatch_train": "df3ff2d26d891fc01a4aa227bf8756b426b3eb8040008f76c276aea5b7e733a7",
+    "dispatch_vm": "3b36818e03d69653bab4759f9d45d80356643ff33151f31180226a91450c3590"
+  },
+  "corpus": "stdlib",
+  "sha256": [
+    "adba69eb9785ff0b8170b396767cbd241a5044a6a85fd938e55d5235304f942c",
+    "4ea69643e8bba6b9daab1f65cac925b4fe2c3a921ce98dcb7f997410cbf9dc55"
+  ],
+  "split_bytes": [
+    825286,
+    72581
+  ]
+}
