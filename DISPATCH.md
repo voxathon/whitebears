@@ -2,6 +2,26 @@
 
 Research plan, frozen before looking at the new pilots. New code and outputs live separately from the previous batteries. The unit of replication is a training seed.
 
+## Run
+
+From the repository root with the existing CUDA environment, run the complete screen.
+
+    uv run --no-sync python -m whitebears.dispatch --device cuda --bf16 --awake
+
+The default screen trains all twelve arms on each of five seeds for both tasks. Hybrid and shuffle train together, so there are 110 jobs. The primary comparisons run first. The VM has width 64, four heads, 8,192 training programs, 1,200 updates of 32 programs at 0.001, and 512 evaluation programs per regime. LM uses WikiText-2 raw train and validation from Hugging Face datasets, width 384, six heads, four loops, 2,000 updates of 16 × 128 targets at 0.0003, and up to 64 validation batches. That is 4,096,000 training targets per model. Sync has 5.57M parameters, hybrid 5.73M and untied 10.89M. This budget measures early learning. Evaluation uses float32. Omit --bf16 for float32 training.
+
+Repeat the same command to resume. Add --hours 8 for a soft per-invocation time limit. The runner saves optimizer and model states every 200 steps, before scoring, and on reaching the time budget during training. A hard interruption can lose the current interval. Data preparation and evaluation may run over budget. --every 50 shortens the interval. --awake requests Windows system wakefulness while running. Final weights are removed after atomic score writes unless --keep was supplied at the start. The latter can require many GB. Use a fresh --out for changed profiles, tasks, seeds, arms, training sources, data or precision.
+
+    uv run --no-sync python -m whitebears.dispatch --profile smoke --device cpu
+    uv run --no-sync python -m whitebears.dispatch --profile pilot --device cpu --tasks lm --seeds 0 1 2 3 4 --arms hybrid dispatch dispatch_now shift shift_hold --out runs/spatial_pilot
+    uv run --no-sync python -m whitebears.dispatch --tasks vm --device cuda --out runs/dispatch_vm
+
+Smoke runs two steps per job. Pilot matches the tiny CPU sizes. Both default to offline stdlib text and seed 0. For offline screen data use --corpus stdlib or --text PATH for a local binary file split 90/10. The manifest records split lengths and hashes. Each split needs at least one full batch. The stdlib sample depends on the interpreter installation.
+
+Results go under runs/dispatch (or runs/dispatch_smoke and runs/dispatch_pilot). The runner refreshes dispatch.zip after each completed job. It contains report.md, manifest.json, scores.csv, paired.csv, training.csv and VM controls.csv when applicable. The VM primary regime is mixed. Four joint wins means the same four seeds beat both controls. The automatic screen also checks for nonzero hybrid schedule disagreement in each seed. Inspect the size of that disagreement. A tiny positive value can still indicate a weak intervention.
+
+Training seconds, peak CUDA allocation and throughput cover a whole job, repeated on each of its rows. Throughput counts all model-programs or model-target-bytes processed, including the paired donor. Timing excludes checkpoint writes and scoring. Forward milliseconds measure float32 forward and loss on one resident training batch after warmup, excluding donor synthesis, data loading and VM simulation. FLOPs count forward matrix products, including causal attention triangles, excluding elementwise operations and donor creation. All delayed arms still execute dense blocks.
+
 ## Hypotheses and decision rules
 
 1. When independent work can hide variable latency and some results may be invalidated, an online scheduler can outperform a reactive one. Check this in an executable VM **before training**. Use an exact expected-value oracle that knows the branch distribution but cannot see an unrevealed branch. Also report a clairvoyant ceiling. If a fixed priority or a simple greedy scheduler matches the online oracle, the setting has little leverage for a neural comparison.
@@ -89,3 +109,17 @@ The primary contrast is flat to slightly unfavorable. The exploratory dispatch m
 The first pilot suggested a cheaper explanation. All three additional arms use the same retrieval window. **shift** always delivers immediately to the neighbor. **shift_hold** adds a learned hard hold. **dispatch_now** has exactly the dispatch parameterization and initialization with delayed choices masked out during both training and evaluation. It learns destination, suppression and holding. The new undelay scores replay dispatch destinations and suppression with all latencies set to zero, letting residuals, holds and payloads respond. This intervention can reveal sensitivity. The retrained dispatch_now comparison measures whether timing helps after adaptation.
 
 For text, the neighbor receives the previous position's attention result, which can include the entire earlier prefix. For the VM the analogous fixed edge connects the two stages of a branch in both directions. There is no wrap at a text boundary. These are follow-ups to an exploratory result. The primary comparison and its decision rule stay unchanged.
+
+### Spatial pilot results
+
+[Per-seed scores](runs/dispatch_cpu/spatial.csv), same small docstring setup as above. The exploratory sweep includes seed 0, which motivated these controls. Lower bits per byte is better.
+
+| Arm | Seed 0 | 1 | 2 | 3 | 4 | Mean |
+|---|---:|---:|---:|---:|---:|---:|
+| hybrid | 3.7783 | 3.7690 | 3.7484 | 3.7350 | 3.7224 | 3.7506 |
+| dispatch | 3.4760 | 3.6855 | 3.4070 | 3.4034 | 3.3291 | 3.4602 |
+| dispatch_now | 3.4775 | 3.4292 | 3.3824 | 3.3999 | 3.3162 | 3.4010 |
+| shift_hold | 3.3889 | 3.3418 | 3.3453 | 3.3694 | 3.3093 | 3.3510 |
+| shift | 3.3027 | 3.3060 | 3.3029 | 3.2805 | 3.2940 | 3.2972 |
+
+Clearing delay at evaluation raised dispatch loss to 3.5044 on average. Training with delay disabled improved the mean and won four seeds, with a large effect on seed 1. The fixed immediate neighbor won all five against learned dispatch. A model can rely on a mechanism it would have done better without. This is a short optimization run on a single small corpus. Fixed shift still has a learned receiver. The standalone value of that receiver remains open.
