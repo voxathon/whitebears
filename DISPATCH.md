@@ -65,3 +65,21 @@ The [neural policy](src/whitebears/dispatch_policy.py) sees public instruction f
 [CPU results](runs/dispatch_cpu/vm.csv) and [same-program controls](runs/dispatch_cpu/controls.csv) use 256 held-out programs per regime, one realized branch draw per program. Seed 0, width 48, four heads, delay up to two, 400 AdamW steps at 0.001 and batch size 32 on 2,048 training programs. The hybrid donor is trained alongside shuffle. Donor trajectories are computed from separate batch rows. Receiver weights, observation projections and readouts start matched.
 
 Mixed success was 79.3% for greedy, 89.1% for the online teacher, 83.6% for sync, 84.0% for hybrid and 84.4% each for shuffle and receiver. Borrowing changed 34.3% of hybrid decisions with no net change in success. This is one seed. The policy learned to schedule better than greedy on this sample, with no evidence yet that learning delivery time helped.
+
+## Byte LM pilot
+
+[Model and evaluation](src/whitebears/dispatch_lm.py) and [CPU results](runs/dispatch_cpu/lm.csv). UTF-8 bytes from this Python 3.12 installation's standard-library docstrings, partitioned by source file. Seed 0, width 64, four heads, four loops between an independent prelude and coda, context 64, batch 8, 300 AdamW steps at 0.001. Each model saw the same 153,600 target bytes sampled with replacement across batches. Evaluation scored 8,192 held-out targets. The shuffle control borrows from other batch lanes during training and independent training windows during validation, avoiding dependencies on future validation bytes.
+
+| Arm | Bits per byte ↓ |
+|---|---:|
+| untied | 3.7570 |
+| sync | 3.7786 |
+| damp | 3.7636 |
+| random | 3.7654 |
+| delay | 3.7696 |
+| receiver | 3.7756 |
+| hybrid | 3.7783 |
+| shuffle | 3.7688 |
+| dispatch | 3.4760 |
+
+The primary contrast is flat to slightly unfavorable. The exploratory dispatch model sent 72.5% of choices to the next position. Its loss rose to 3.7400 with borrowed decisions. For this arm forcing route zero (the historical immediate_bpb column) changes destination, suppression and timing together. Hard holds remain live. A fixed previous-byte connection might explain the whole improvement. Test that directly before attributing any gain to timing. This tiny, single-seed pilot motivated the extra controls below. It does not count towards the five-seed screen.
