@@ -1,0 +1,115 @@
+{
+  "scores": [
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "job": "lm-0-direct",
+      "job_models": 1,
+      "parameters": 5568768,
+      "lr": 0.0003,
+      "steps": 2000,
+      "job_train_seconds": 41.967999999411404,
+      "job_peak_cuda_bytes": 358847488,
+      "training_units_per_model": 4096000,
+      "job_model_units_per_second": 97598.17003568065,
+      "forward_batch_ms": 7.000000006519258,
+      "world": "validation",
+      "bpb": 2.2860021591186523,
+      "validation_bytes": 131072,
+      "rms_1": 1.0309638977050781,
+      "update_1": 0.8779616355895996,
+      "rms_2": 1.218144178390503,
+      "update_2": 0.6401812434196472,
+      "rms_3": 1.4811139106750488,
+      "update_3": 0.5704331398010254,
+      "rms_4": 1.780667781829834,
+      "update_4": 0.5143508315086365,
+      "forward_flops_per_byte": 22024704,
+      "serial_blocks": 6,
+      "retrieval_stages": 0
+    }
+  ],
+  "curve": [
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 200,
+      "loss": 2.0993661880493164,
+      "grad_norm": 0.7393916249275208
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 400,
+      "loss": 2.0166444778442383,
+      "grad_norm": 0.8505172729492188
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 600,
+      "loss": 2.0151515007019043,
+      "grad_norm": 0.8387330174446106
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 800,
+      "loss": 1.8588340282440186,
+      "grad_norm": 0.7666548490524292
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 1000,
+      "loss": 1.7601567506790161,
+      "grad_norm": 0.7272884249687195
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 1200,
+      "loss": 1.732450246810913,
+      "grad_norm": 0.7449917197227478
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 1400,
+      "loss": 1.6462522745132446,
+      "grad_norm": 0.7842252254486084
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 1600,
+      "loss": 1.644010066986084,
+      "grad_norm": 0.8307331800460815
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 1800,
+      "loss": 1.666342854499817,
+      "grad_norm": 0.8704268336296082
+    },
+    {
+      "task": "lm",
+      "seed": 0,
+      "arm": "direct",
+      "step": 2000,
+      "loss": 1.6273518800735474,
+      "grad_norm": 0.8375357985496521
+    }
+  ]
+}

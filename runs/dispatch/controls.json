@@ -1,0 +1,47 @@
+[
+  {
+    "world": "mixed",
+    "possible": 0.947265625,
+    "random": 0.55078125,
+    "fifo": 0.52734375,
+    "reactive": 0.2734375,
+    "greedy": 0.818359375,
+    "oracle": 0.912109375
+  },
+  {
+    "world": "blind",
+    "possible": 0.935546875,
+    "random": 0.537109375,
+    "fifo": 0.529296875,
+    "reactive": 0.275390625,
+    "greedy": 0.76953125,
+    "oracle": 0.845703125
+  },
+  {
+    "world": "predictable",
+    "possible": 0.943359375,
+    "random": 0.541015625,
+    "fifo": 0.5078125,
+    "reactive": 0.24609375,
+    "greedy": 0.935546875,
+    "oracle": 0.943359375
+  },
+  {
+    "world": "serial",
+    "possible": 0.873046875,
+    "random": 0.47265625,
+    "fifo": 0.48828125,
+    "reactive": 0.21484375,
+    "greedy": 0.755859375,
+    "oracle": 0.833984375
+  },
+  {
+    "world": "parallel",
+    "possible": 0.98828125,
+    "random": 0.611328125,
+    "fifo": 0.548828125,
+    "reactive": 0.322265625,
+    "greedy": 0.849609375,
+    "oracle": 0.94140625
+  }
+]

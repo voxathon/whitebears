@@ -1,0 +1,121 @@
+{
+  "scores": [
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "job": "lm-2-receiver",
+      "job_models": 1,
+      "parameters": 5724440,
+      "lr": 0.0003,
+      "steps": 2000,
+      "job_train_seconds": 69.46900000004098,
+      "job_peak_cuda_bytes": 419495936,
+      "training_units_per_model": 4096000,
+      "job_model_units_per_second": 58961.55119546249,
+      "forward_batch_ms": 13.300000014714897,
+      "world": "validation",
+      "bpb": 2.4012506008148193,
+      "immediate_bpb": 2.4012506008148193,
+      "validation_bytes": 131072,
+      "moved": 0.0,
+      "immediate": 1.0,
+      "late": 0.0,
+      "neighbor": 0.0,
+      "drop": 0.0,
+      "rms_1": 1.3979902267456055,
+      "update_1": 0.7732774615287781,
+      "rms_2": 1.5545049905776978,
+      "update_2": 0.5712662935256958,
+      "rms_3": 1.5510131120681763,
+      "update_3": 0.48266589641571045,
+      "rms_4": 1.6699632406234741,
+      "update_4": 0.5055429935455322,
+      "forward_flops_per_byte": 24102912,
+      "serial_blocks": 6,
+      "retrieval_stages": 4
+    }
+  ],
+  "curve": [
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 200,
+      "loss": 2.375255584716797,
+      "grad_norm": 0.6163859367370605
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 400,
+      "loss": 2.3884902000427246,
+      "grad_norm": 0.7691059112548828
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 600,
+      "loss": 2.283936023712158,
+      "grad_norm": 0.8412741422653198
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 800,
+      "loss": 2.2356834411621094,
+      "grad_norm": 0.7810418605804443
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 1000,
+      "loss": 2.1862411499023438,
+      "grad_norm": 1.0355337858200073
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 1200,
+      "loss": 1.9167027473449707,
+      "grad_norm": 0.767171323299408
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 1400,
+      "loss": 1.8235944509506226,
+      "grad_norm": 0.9266170263290405
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 1600,
+      "loss": 1.6990299224853516,
+      "grad_norm": 0.8786724209785461
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 1800,
+      "loss": 1.6990764141082764,
+      "grad_norm": 0.8790197968482971
+    },
+    {
+      "task": "lm",
+      "seed": 2,
+      "arm": "receiver",
+      "step": 2000,
+      "loss": 1.6012139320373535,
+      "grad_norm": 0.8685153126716614
+    }
+  ]
+}

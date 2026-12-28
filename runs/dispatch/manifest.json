@@ -1,0 +1,70 @@
+{
+  "profile": "screen",
+  "device": "cuda",
+  "bf16": true,
+  "tasks": [
+    "vm",
+    "lm"
+  ],
+  "arms": [
+    "untied",
+    "sync",
+    "damp",
+    "random",
+    "delay",
+    "receiver",
+    "hybrid",
+    "shuffle",
+    "dispatch",
+    "dispatch_now",
+    "shift",
+    "shift_hold",
+    "direct"
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "keep": false,
+  "sizes": {
+    "vm": [
+      64,
+      4,
+      1200,
+      32,
+      8192,
+      512
+    ],
+    "lm": [
+      384,
+      6,
+      2000,
+      16,
+      128,
+      64
+    ]
+  },
+  "python": "3.12.7",
+  "torch": "2.11.0+cu128",
+  "gpu": "NVIDIA GeForce RTX 4060",
+  "code": {
+    "dispatch": "184aa2c5e3f2b29e448d4c06ef11d42bed352cd1141ab1bacb0142b35c6d93b5",
+    "dispatch_core": "1ff2a7d2898abc94e797006f42ad3907350074eec5131600abe42882cde8509b",
+    "dispatch_lm": "81953adf3c4ef7bb4aa0e49ab05af0c955eedeb6d9fc90884733fb6ea74c2d19",
+    "dispatch_policy": "0f508aec8d23cfd47cebc4ad3f813e69713ad5f2a752653e0004727e10ac680e",
+    "dispatch_train": "459da7ce75938ccd05b605ca57264c3525d0760411ae34a674813a576ed1c4d7",
+    "dispatch_vm": "fd547a82ec07007981291f77776e9976bb91c65ed277c4b705ed820c82c5954e"
+  },
+  "corpus": "wikitext",
+  "sha256": [
+    "c58d555a94ada0882d1e8c0b3dc7ba68e1c269da5ad9e7a057300245d130c4e8",
+    "714a24a5de7459876f7cfdc64837e551dd7cde2a51f95b763ee083fff273e307"
+  ],
+  "split_bytes": [
+    10951562,
+    1148007
+  ]
+}
