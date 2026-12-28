@@ -39,3 +39,21 @@ Expected exact success (%) over program seeds 610000–610255. Every positive-pr
 | Parallel | 58.3 | 56.1 | 30.7 | 82.9 | 93.5 | 99.5 |
 
 Blind removes useful branch hints. Predictable gives perfect hints. Serial forces both cross-stream edges, parallel removes both. Mixed draws each edge with probability 0.4 and has 75% reliable hints. The 11.7 point mixed gap over greedy justifies running the neural comparison. Predictable has almost no headroom over greedy.
+
+## Core
+
+[dispatch_core.py](src/whitebears/dispatch_core.py) shares the mechanism across tasks. A head emits its attention result at tick t. A straight-through categorical router chooses immediate delivery or a delay of one or two updates. Sender-only delivery sums collisions and consumes a message once. An empty slot contributes exactly zero. The retrieval arms retain separate messages through emission age two. Upon delivery a fresh query scores the eligible messages by key and age against a null entry. A delayed item has fewer chances to be read. Messages still pending at the horizon are unused.
+
+| Arm | Core |
+|---|---|
+| untied | Different block each step |
+| sync | Tied, immediate |
+| damp | Tied, per-site learned interpolation |
+| random | Independent uniform delays with destructive delivery |
+| delay | Learned delay with destructive delivery |
+| receiver | All messages immediately available for retrieval |
+| hybrid | Learned delay plus retrieval |
+| shuffle | Hybrid receiver, intact schedules borrowed from the preceding independent batch row, cyclically |
+| dispatch | Exploratory hybrid with learned destination, suppression and state holding |
+
+Dispatch chooses one of self, neighbor or suppression per head. The neighbor is the other instruction of the same branch in the VM, or the next byte in text (no wrap). The hold gate preserves a residual for one tick while the mailbox continues advancing. This version computes all candidates densely even if suppressed or held. No hardware savings are assumed. The VM's issue port is the genuinely sparse resource.
