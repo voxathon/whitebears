@@ -87,3 +87,15 @@ def test_spatial_controls():
     assert undelay(torch.arange(7), 2).tolist() == [0, 0, 0, 3, 3, 3, 6]
     shift = Core(16, 2, 3, "shift")
     assert (shift.choices(x)[0] == 3).all()
+
+
+def test_direct_is_parameter_matched_and_moves_raw_attention():
+    x = torch.randn(3, 7, 16)
+    a = Core(16, 2, 4, "direct", causal=True)
+    b = Core(16, 2, 4, "sync", causal=True)
+    b.load_state_dict(a.state_dict(), strict=True)
+    layer = b.layers[0]
+    v = layer.attend(layer.norm(x), 2, True)
+    raw = torch.zeros_like(v)
+    raw[:, 1:] = v[:, :-1]
+    torch.testing.assert_close(a.step(x, Trace()), layer.finish(x, raw))

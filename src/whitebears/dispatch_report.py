@@ -17,7 +17,8 @@ def contrasts(rows):
         for arm, comparators in [
             ("hybrid", ("shuffle", "receiver", "sync")),
             ("dispatch", ("dispatch_now", "shift", "shift_hold", "hybrid")),
-            ("shift", ("receiver", "sync")),
+            ("shift", ("receiver", "sync", "direct")),
+            ("direct", ("sync", "hybrid", "dispatch")),
         ]:
             for control in comparators:
                 if arm in group and control in group:

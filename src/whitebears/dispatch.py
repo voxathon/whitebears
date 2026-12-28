@@ -30,6 +30,7 @@ ORDER = (
     "hybrid",
     "receiver",
     "shift",
+    "direct",
     "dispatch",
     "dispatch_now",
     "sync",

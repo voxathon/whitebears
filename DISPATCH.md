@@ -1,6 +1,6 @@
 # Dispatch · does it pay to choose when to send attention?
 
-Research plan, frozen before looking at the new pilots. New code and outputs live separately from the previous batteries. The unit of replication is a training seed.
+The hypotheses and decision rules were committed before the pilots. The spatial controls below came later. New code and outputs live separately from the previous batteries. The unit of replication is a training seed.
 
 ## Run
 
@@ -8,7 +8,7 @@ From the repository root with the existing CUDA environment, run the complete sc
 
     uv run --no-sync python -m whitebears.dispatch --device cuda --bf16 --awake
 
-The default screen trains all twelve arms on each of five seeds for both tasks. Hybrid and shuffle train together, so there are 110 jobs. The primary comparisons run first. The VM has width 64, four heads, 8,192 training programs, 1,200 updates of 32 programs at 0.001, and 512 evaluation programs per regime. LM uses WikiText-2 raw train and validation from Hugging Face datasets, width 384, six heads, four loops, 2,000 updates of 16 × 128 targets at 0.0003, and up to 64 validation batches. That is 4,096,000 training targets per model. Sync has 5.57M parameters, hybrid 5.73M and untied 10.89M. This budget measures early learning. Evaluation uses float32. Omit --bf16 for float32 training.
+The default screen trains all thirteen arms on each of five seeds for both tasks. Hybrid and shuffle train together, so there are 120 jobs. The primary comparisons run first. The VM has width 64, four heads, 8,192 training programs, 1,200 updates of 32 programs at 0.001, and 512 evaluation programs per regime. LM uses WikiText-2 raw train and validation from Hugging Face datasets, width 384, six heads, four loops, 2,000 updates of 16 × 128 targets at 0.0003, and up to 64 validation batches. That is 4,096,000 training targets per model. Sync has 5.57M parameters, hybrid 5.73M and untied 10.89M. This budget measures early learning. Evaluation uses float32. Omit --bf16 for float32 training.
 
 Repeat the same command to resume. Add --hours 8 for a soft per-invocation time limit. The runner saves optimizer and model states every 200 steps, before scoring, and on reaching the time budget during training. A hard interruption can lose the current interval. Data preparation and evaluation may run over budget. --every 50 shortens the interval. --awake requests Windows system wakefulness while running. Final weights are removed after atomic score writes unless --keep was supplied at the start. The latter can require many GB. Use a fresh --out for changed profiles, tasks, seeds, arms, training sources, data or precision.
 
@@ -75,6 +75,10 @@ Blind removes useful branch hints. Predictable gives perfect hints. Serial force
 | hybrid | Learned delay plus retrieval |
 | shuffle | Hybrid receiver, intact schedules borrowed from the preceding independent batch row, cyclically |
 | dispatch | Exploratory hybrid with learned destination, suppression and state holding |
+| dispatch_now | Dispatch trained with delayed actions masked |
+| shift | Immediate fixed neighbor with learned retrieval |
+| shift_hold | Shift with learned holding |
+| direct | Raw attention result delivered once to the neighbor, equal parameters to sync |
 
 Dispatch chooses one of self, neighbor or suppression per head. The neighbor is the other instruction of the same branch in the VM, or the next byte in text (no wrap). The hold gate preserves a residual for one tick while the mailbox continues advancing. This version computes all candidates densely even if suppressed or held. No hardware savings are assumed. The VM's issue port is the genuinely sparse resource.
 
@@ -122,4 +126,10 @@ For text, the neighbor receives the previous position's attention result, which 
 | shift_hold | 3.3889 | 3.3418 | 3.3453 | 3.3694 | 3.3093 | 3.3510 |
 | shift | 3.3027 | 3.3060 | 3.3029 | 3.2805 | 3.2940 | 3.2972 |
 
-Clearing delay at evaluation raised dispatch loss to 3.5044 on average. Training with delay disabled improved the mean and won four seeds, with a large effect on seed 1. The fixed immediate neighbor won all five against learned dispatch. A model can rely on a mechanism it would have done better without. This is a short optimization run on a single small corpus. Fixed shift still has a learned receiver. The standalone value of that receiver remains open.
+Clearing delay at evaluation raised dispatch loss to 3.5044 on average. Training with delay disabled improved the mean and won four seeds, with a large effect on seed 1. The fixed immediate neighbor won all five against learned dispatch. A model can rely on a mechanism it would have done better without. This is a short optimization run on a single small corpus. Fixed shift still has a learned receiver. This motivates one more comparison against direct delivery without retrieval.
+
+## Direct delivery
+
+The direct arm moves the attention result from position i to i+1 immediately before the output projection in each recurrent block. Position zero receives a zero vector. In the VM the two stages of a branch exchange results. This is a single shift with no receiver, routing weights or history buffer. The prelude and coda remain unshifted. Sync and direct have identical initial parameters and estimated matrix FLOPs. The extra data movement still costs time.
+
+    uv run --no-sync python -m whitebears.dispatch --profile pilot --device cpu --tasks lm --arms direct sync --seeds 0 1 2 3 4 --out runs/direct_pilot

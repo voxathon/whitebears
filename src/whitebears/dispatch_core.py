@@ -22,6 +22,7 @@ ARMS = (
     "dispatch_now",
     "shift",
     "shift_hold",
+    "direct",
 )
 SPATIAL = {"dispatch", "dispatch_now", "shift", "shift_hold"}
 HOLD = SPATIAL - {"shift"}
@@ -187,6 +188,12 @@ class Core(nn.Module):
                 )
         elif forced is not None:
             raise ValueError("cannot override a core without a schedule")
+        if self.arm == "direct":
+            # Parameter- and projection-matched to sync. Move the raw result once.
+            if self.causal:
+                v = F.pad(v[:, :-1], (0, 0, 0, 0, 1, 0))
+            else:
+                v = v[:, torch.arange(v.shape[1], device=v.device) ^ 1]
         updated = layer.finish(h, v)
         if self.arm == "damp":
             updated = h + self.gate(x).sigmoid() * (updated - h)
