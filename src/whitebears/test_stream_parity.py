@@ -1,5 +1,5 @@
-import torch
 import pytest
+import torch
 
 from .stream_parity import Parity, draw, posterior, support
 
@@ -43,3 +43,24 @@ def test_common_weights():
     b = Parity("learned", 6, 16, 3)
     for name, p in a.named_parameters():
         torch.testing.assert_close(p, dict(b.named_parameters())[name])
+
+
+def test_rolling_feedback_and_refresh():
+    from .stream_parity import rolling
+
+    x, y = rolling(32, 12, 6, 2, torch.Generator().manual_seed(88), 0, 0)
+    assert torch.equal(x[:, 1:, -1], y[:, :-1])
+    assert torch.equal(x[:, 1:, :-1], x[:, :-1, 1:])
+    p = posterior(x, y, 2)
+    assert torch.where(y.bool(), p, 1 - p).min() > 0
+    p, prior = posterior(x, y, 2, 1, 0.25, True)
+    torch.testing.assert_close(p, prior)
+    torch.testing.assert_close(posterior(x, y, 2, 0.1, 1), torch.full_like(p, 0.5))
+
+
+def test_mixture_update():
+    # Candidate 1 predicts one twice. Its posterior after a one is 0.9.
+    # Redrawing half the time makes its next weight 0.7.
+    x = torch.tensor([[[1.0, 0.0], [1.0, 0.0]]])
+    p = posterior(x, torch.tensor([[1, 0]]), 1, 0.5, 0.2)
+    torch.testing.assert_close(p, torch.tensor([[0.5, 0.66]]))
