@@ -2,6 +2,8 @@
 
 **Correction for all overnight runs.** The planted maximum-length graphs leak the destination. A two-edge rule that ignores departure solves every one of them. Exclude the entire `long_*` family from claims about depth generalization. Use [the paired crossings audit](CROSSINGS.md) on saved checkpoints. Keep the original files in place for resume.
 
+For saved sealed late-cue checkpoints, the [collapse audit](COLLAPSE.md) tests how much information survives after the original readout fails.
+
 From the repository root on Windows, run
 
     uv run python -m whitebears.overnight --device cuda --keep
